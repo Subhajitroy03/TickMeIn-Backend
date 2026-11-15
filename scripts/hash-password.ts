@@ -19,8 +19,8 @@ function promptHidden(question: string): Promise<string> {
 }
 
 async function main() {
-  const pw = await promptHidden('Admin password (min 12 chars): ');
-  if (pw.length < 12) { console.error('Password must be at least 12 characters.'); process.exit(1); }
+  const pw = await promptHidden('Admin password (min 4 chars): ');
+  if (pw.length < 4) { console.error('Password must be at least 4 characters.'); process.exit(1); }
   const again = await promptHidden('Repeat password: ');
   if (pw !== again) { console.error('Passwords do not match.'); process.exit(1); }
   const hash = await bcrypt.hash(pw, 12);

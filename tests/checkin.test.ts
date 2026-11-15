@@ -213,6 +213,7 @@ describe('event activation concurrency', () => {
     await scan(t2, 'KRATU-00001');
     const r = await asAdmin(token).get('/api/v1/checkins/history');
     expect(r.status).toBe(200);
+    expect(r.headers['cache-control']).toBe('no-store');
     expect(r.body.data.items).toHaveLength(1);
     expect(r.body.data.items[0].counterId).toBe('COUNTER_01');
   });

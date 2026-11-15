@@ -27,5 +27,7 @@ export const createCheckin = asyncHandler(async (req, res) => {
   return res.status(out.httpStatus).json(out.body);
 });
 
-export const history = asyncHandler(async (req, res) =>
-  sendSuccess(res, await checkinHistory(req.counterCtx!.counter.id, req.query as never), 'Check-in history retrieved'));
+export const history = asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return sendSuccess(res, await checkinHistory(req.counterCtx!.counter.id, req.query as never), 'Check-in history retrieved');
+});

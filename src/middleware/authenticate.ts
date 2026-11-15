@@ -23,7 +23,7 @@ export function authenticateToken(req: Request, _res: Response, next: NextFuncti
     const p = jwt.verify(header.slice(7).trim(), env.JWT_SECRET, {
       algorithms: ['HS256'], issuer: JWT_ISSUER, ignoreExpiration: true,
     }) as JwtPayload;
-    if ((p.role !== 'admin' && p.role !== 'counter') || typeof p.sub !== 'string' || typeof p.exp !== 'number') {
+    if ((p.role !== 'admin' && p.role !== 'moderator' && p.role !== 'counter') || typeof p.sub !== 'string' || typeof p.exp !== 'number') {
       throw new Error('malformed claims');
     }
     req.auth = {
@@ -39,10 +39,17 @@ export function authenticateToken(req: Request, _res: Response, next: NextFuncti
 /** Role-based authorization. Admin tokens can never reach counter routes and vice versa. */
 export const authorize = (role: 'admin' | 'counter') => (req: Request, _res: Response, next: NextFunction) => {
   if (!req.auth) throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
-  if (req.auth.role !== role) throw new AppError(403, 'FORBIDDEN', 'You do not have permission to perform this action');
+  if (role === 'admin' && req.auth.role !== 'admin' && req.auth.role !== 'moderator') {
+    throw new AppError(403, 'FORBIDDEN', 'You do not have permission to perform this action');
+  }
+  if (role === 'counter' && req.auth.role !== 'counter') {
+    throw new AppError(403, 'FORBIDDEN', 'You do not have permission to perform this action');
+  }
   if (role === 'admin') {
     if (req.auth.expired) throw new AppError(401, 'TOKEN_EXPIRED', 'Token has expired');
-    if (req.auth.sub.toLowerCase() !== env.ADMIN_EMAIL.toLowerCase()) throw new AppError(401, 'INVALID_TOKEN', 'Invalid or malformed token');
+    if (req.auth.role === 'admin' && req.auth.sub.toLowerCase() !== env.ADMIN_EMAIL.toLowerCase()) {
+      throw new AppError(401, 'INVALID_TOKEN', 'Invalid or malformed token');
+    }
   }
   next();
 };

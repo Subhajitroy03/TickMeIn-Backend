@@ -16,8 +16,9 @@ Admin dashboard  ──▶            (stateless, any instance can serve any req
 
 * **Modular monolith**: `src/modules/<module>/{routes,controller,service,schemas}`. Routes only wire middleware, controllers only translate HTTP, services hold all rules and all Drizzle queries.
 * **Stateless**: sessions, import previews, idempotency keys and rate-limit counters all live in PostgreSQL. There is no in-memory shared state and no background job (session expiry is evaluated lazily from `expires_at`).
-* **Two auth models**
-  * *Admin*: one account from env vars (`ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`), HS256 JWT, no table.
+* **Authentication models**
+  * *Admin*: one account from env vars (`ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`), HS256 JWT, no table. The same login route also accepts moderator emails.
+  * *Moderator*: bcrypt credentials in `moderators`, stored with `role = moderator`, and HS256 JWTs with access to the same admin routes.
   * *Counter*: bcrypt credentials in `counters`; login creates a `counter_sessions` row; the JWT carries only the session id and `jti`. **Every protected request re-validates the session in the database** (enabled, not logged out, not expired, `jti` matches). Counter identity is never read from request input.
 * **Layered guards**: `authenticateToken` (signature) → `authorize('admin'|'counter')` (role) → `requireCounterSession` (DB session). Admin tokens cannot reach counter routes and vice versa.
 * **Validation / errors**: Zod on every input, one central error handler, uniform `{success, message, data|error}` envelope, no stack traces or SQL in responses.
@@ -110,10 +111,11 @@ The suite rebuilds the test schema from the real migration files and runs agains
 | Area | Endpoints |
 |---|---|
 | Health | `GET /health`, `GET /api/v1/health` |
-| Auth | `POST /auth/admin/login`, `GET /auth/admin/me`, `POST /auth/counter/login`, `POST /auth/counter/logout`, `GET /auth/counter/me` |
+| Auth | `POST /auth/admin/login` (admin or moderator email and password), `GET /auth/admin/me`, `POST /auth/counter/login`, `POST /auth/counter/logout`, `GET /auth/counter/me` |
 | Counter ops | `GET /counters/me`, `POST /checkins`, `GET /checkins/history` |
 | Attendees (admin) | `GET/POST /admin/attendees`, `GET/PUT/DELETE /admin/attendees/:id`, `GET /admin/attendees/:id/activity`, `POST /admin/attendees/import/preview`, `POST /admin/attendees/import/confirm` |
 | Counters (admin) | `GET/POST /admin/counters`, `GET/PUT /admin/counters/:id`, `PATCH /:id/status`, `POST /:id/reset-password`, `GET /:id/activity` |
+| Moderators (admin) | `GET/POST /admin/moderators`, `PUT/DELETE /admin/moderators/:id` |
 | Event (admin) | `POST/GET/PUT /admin/event`, `PATCH /admin/event/status` |
 | Reports (admin) | `GET /reports/summary` (dashboard; `?eventDay=`), `/reports/day/:day`, `/reports/entries`, `/reports/attempts`, `/reports/consolidated`, `/reports/counters`, `/reports/operators`, `/reports/recent` |
 

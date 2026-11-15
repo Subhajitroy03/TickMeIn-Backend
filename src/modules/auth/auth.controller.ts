@@ -4,10 +4,14 @@ import { env } from '../../config/env';
 import * as svc from './auth.service';
 
 export const adminLogin = asyncHandler(async (req, res) =>
-  sendSuccess(res, await svc.adminLogin(req.body.email, req.body.password), 'Login successful'));
+  sendSuccess(res, await svc.adminLogin(req.body), 'Login successful'));
 
-export const adminMe = asyncHandler(async (_req, res) =>
-  sendSuccess(res, { email: env.ADMIN_EMAIL.toLowerCase(), role: 'admin' }, 'Administrator profile'));
+export const adminMe = asyncHandler(async (req, res) => {
+  if (req.auth?.role === 'moderator') {
+    return sendSuccess(res, await svc.moderatorProfile(req.auth.sub), 'Administrator profile');
+  }
+  return sendSuccess(res, { email: env.ADMIN_EMAIL.toLowerCase(), role: 'admin' }, 'Administrator profile');
+});
 
 export const counterLogin = asyncHandler(async (req, res) =>
   sendSuccess(res, await svc.counterLogin(req.body.loginId, req.body.password, req.ip), 'Login successful'));

@@ -2,7 +2,7 @@ import type { Logger } from 'pino';
 import type { Counter, CounterSession } from '../db/schema';
 
 export interface AuthClaims {
-  role: 'admin' | 'counter';
+  role: 'admin' | 'moderator' | 'counter';
   sub: string;
   sid?: string;
   jti?: string;

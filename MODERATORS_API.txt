@@ -1,0 +1,450 @@
+KRATU BACKEND API HANDOFF
+Moderator Management and Authentication
+
+THIS DOCUMENT IS FOR THE FRONTEND DEVELOPER
+
+The frontend should use the API base URL from an environment variable. Do not
+hardcode the URL in application code.
+
+Vite:
+  VITE_API_BASE_URL=http://localhost:3000/api/v1
+
+Next.js:
+  NEXT_PUBLIC_API_BASE_URL=http://localhost:3000/api/v1
+
+For production, replace the value with the deployed API URL. The value must
+not end with a slash.
+
+Example frontend request:
+
+  const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
+
+  fetch(`${API_BASE_URL}/auth/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: "moderator1@kratu.test",
+      password: "Moderator#Pass1"
+    })
+  });
+
+
+1. BASE URL AND AUTHENTICATION
+
+All paths below are relative to the configured API base URL.
+
+Example:
+  Base URL: http://localhost:3000/api/v1
+  Moderator login URL: http://localhost:3000/api/v1/auth/admin/login
+
+Moderator management endpoints require an admin-area JWT:
+
+Authorization: Bearer <JWT_TOKEN>
+
+The JWT can be obtained by logging in as either:
+
+- The configured administrator, using email and password.
+- A moderator, using email and password.
+
+Moderators are intentionally allowed to access the same admin routes as the
+administrator. The API does not apply different permissions based on the
+stored role.
+
+The normal frontend flow is:
+
+1. Show the login form with email and password fields.
+2. POST the credentials to /auth/admin/login.
+3. Store data.token in the frontend auth state/storage.
+4. Send the token as a Bearer token on every protected request.
+5. Call /auth/admin/me when the app loads to validate the saved token.
+6. On TOKEN_EXPIRED, INVALID_TOKEN, or UNAUTHORIZED, clear the token and
+   redirect to the login page.
+
+There is no separate moderator login URL.
+
+
+2. COMMON RESPONSE FORMAT
+
+Success:
+
+{
+  "success": true,
+  "message": "Human-readable message",
+  "data": {}
+}
+
+Error:
+
+{
+  "success": false,
+  "message": "Human-readable error message",
+  "error": {
+    "code": "ERROR_CODE",
+    "details": []
+  }
+}
+
+The details property may be omitted when there are no field-level details.
+
+The frontend should check the HTTP status first and then read error.code.
+Do not treat an HTTP 401, 403, 404, 409, or 422 response as a successful
+response even if the response contains JSON.
+
+
+3. MODERATOR DATA MODEL
+
+Moderator fields returned by the API:
+
+- id: server-generated UUID. Use this value in /admin/moderators/:id URLs.
+- email: login email, maximum 255 characters, unique.
+- role: always "moderator".
+- createdAt: creation timestamp.
+- updatedAt: last update timestamp.
+
+The password is accepted only during create or update requests. It is stored
+as a bcrypt hash and is never returned by the API.
+
+
+4. MODERATOR LOGIN
+
+POST /auth/admin/login
+
+Purpose:
+Logs in a moderator through the same route used by the administrator.
+
+Request headers:
+
+Content-Type: application/json
+Accept: application/json
+
+Request body:
+
+{
+  "email": "moderator1@kratu.test",
+  "password": "Moderator#Pass1"
+}
+
+Validation:
+
+- email is required and must be a valid email address with a maximum of
+  255 characters.
+- password is required and must be 1 to 256 characters.
+- Admin and moderator requests use exactly the same body shape.
+
+Successful response:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Login successful",
+  "data": {
+    "token": "<JWT_TOKEN>",
+    "tokenType": "Bearer",
+    "expiresAt": "2026-11-16T04:30:00.000Z",
+    "admin": {
+      "email": "moderator1@kratu.test",
+      "role": "moderator"
+    }
+  }
+}
+
+Copy-paste JavaScript login example:
+
+  async function moderatorLogin(email, password) {
+    const response = await fetch(`${API_BASE_URL}/auth/admin/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json"
+      },
+      body: JSON.stringify({ email, password })
+    });
+
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.error?.code || "LOGIN_FAILED");
+    }
+
+    localStorage.setItem("kratu_admin_token", body.data.token);
+    return body.data;
+  }
+
+Authenticated request example:
+
+  async function getModerators() {
+    const token = localStorage.getItem("kratu_admin_token");
+    const response = await fetch(`${API_BASE_URL}/admin/moderators`, {
+      headers: {
+        "Accept": "application/json",
+        "Authorization": `Bearer ${token}`
+      }
+    });
+
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.error?.code || "REQUEST_FAILED");
+    }
+    return body.data;
+  }
+
+Use the token on all protected admin requests:
+
+Authorization: Bearer <JWT_TOKEN>
+
+Possible errors:
+
+HTTP 401 INVALID_CREDENTIALS:
+  The email or password is incorrect.
+
+HTTP 422 VALIDATION_ERROR:
+  The email or password is missing or malformed.
+
+HTTP 429 RATE_LIMITED:
+  Too many login attempts. Respect the Retry-After response header.
+
+
+5. ADMIN PROFILE / TOKEN CHECK
+
+GET /auth/admin/me
+
+Purpose:
+Checks the current admin-area token and returns the authenticated profile.
+
+Request headers:
+
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Successful moderator response:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Administrator profile",
+  "data": {
+    "id": "<MODERATOR_UUID>",
+    "email": "moderator1@kratu.test",
+    "role": "moderator"
+  }
+}
+
+
+6. LIST MODERATORS
+
+GET /admin/moderators
+
+Purpose:
+Returns all moderators. Password hashes are never included.
+
+Request headers:
+
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Successful response:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Moderators retrieved",
+  "data": [
+    {
+      "id": "<MODERATOR_UUID>",
+      "email": "moderator1@kratu.test",
+      "role": "moderator",
+      "createdAt": "2026-11-15T10:00:00.000Z",
+      "updatedAt": "2026-11-15T10:00:00.000Z"
+    }
+  ]
+}
+
+
+7. CREATE MODERATOR
+
+POST /admin/moderators
+
+Purpose:
+Creates a moderator account.
+
+Request headers:
+
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Request body:
+
+{
+  "email": "moderator1@kratu.test",
+  "password": "Moderator#Pass1"
+}
+
+Successful response:
+
+HTTP 201
+
+Example response:
+
+{
+  "success": true,
+  "message": "Moderator created",
+  "data": {
+    "id": "<MODERATOR_UUID>",
+    "email": "moderator1@kratu.test",
+    "role": "moderator",
+    "createdAt": "2026-11-15T10:00:00.000Z",
+    "updatedAt": "2026-11-15T10:00:00.000Z"
+  }
+}
+
+Possible errors:
+
+HTTP 409 DUPLICATE_MODERATOR_EMAIL:
+  The email is already in use.
+
+HTTP 422 VALIDATION_ERROR:
+  The email or password does not meet the validation rules.
+
+
+8. EDIT MODERATOR
+
+PUT /admin/moderators/:id
+
+Purpose:
+Updates the email, password, or both.
+
+Request headers:
+
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Request body examples:
+
+{
+  "email": "moderator2@kratu.test"
+}
+
+or:
+
+{
+  "password": "NewModerator#Pass1"
+}
+
+or:
+
+{
+  "email": "moderator2@kratu.test",
+  "password": "NewModerator#Pass1"
+}
+
+At least one field is required. The role cannot be changed through this
+endpoint and remains "moderator".
+
+Successful response:
+
+HTTP 200
+
+Example response:
+
+{
+  "success": true,
+  "message": "Moderator updated",
+  "data": {
+    "id": "<MODERATOR_UUID>",
+    "email": "moderator2@kratu.test",
+    "role": "moderator",
+    "createdAt": "2026-11-15T10:00:00.000Z",
+    "updatedAt": "2026-11-15T10:30:00.000Z"
+  }
+}
+
+Possible errors:
+
+HTTP 404 NOT_FOUND:
+  The moderator UUID does not exist.
+
+HTTP 409 DUPLICATE_MODERATOR_EMAIL:
+  The new email is already in use.
+
+HTTP 422 VALIDATION_ERROR:
+  The UUID, email, or password is invalid.
+
+
+9. DELETE MODERATOR
+
+DELETE /admin/moderators/:id
+
+Purpose:
+Deletes a moderator account.
+
+Request headers:
+
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Successful response:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Moderator deleted",
+  "data": {
+    "deleted": true
+  }
+}
+
+Possible errors:
+
+HTTP 404 NOT_FOUND:
+  The moderator UUID does not exist.
+
+HTTP 422 VALIDATION_ERROR:
+  The id is not a valid UUID.
+
+
+10. FRONTEND BEHAVIOR
+
+- Store the JWT returned from the login response.
+- Send "Authorization: Bearer <JWT_TOKEN>" on every protected request.
+- Use GET /auth/admin/me when the application starts to validate the token.
+- Clear the token and redirect to the login screen for TOKEN_EXPIRED,
+  INVALID_TOKEN, or UNAUTHORIZED responses.
+- Never display, store, or log a moderator plaintext password after submission.
+- After deleting a moderator, that account cannot log in again. Existing JWTs
+  remain valid until their normal expiration because moderator sessions are
+  stateless.
+
+
+11. FRONTEND API CHECKLIST
+
+Login:
+  POST ${API_BASE_URL}/auth/admin/login
+  Body: { email, password }
+
+Validate saved login:
+  GET ${API_BASE_URL}/auth/admin/me
+  Header: Authorization: Bearer <JWT_TOKEN>
+
+Load moderator table:
+  GET ${API_BASE_URL}/admin/moderators
+
+Add moderator:
+  POST ${API_BASE_URL}/admin/moderators
+  Body: { email, password }
+
+Edit moderator:
+  PUT ${API_BASE_URL}/admin/moderators/<id>
+  Body: { email }, { password }, or both
+
+Delete moderator:
+  DELETE ${API_BASE_URL}/admin/moderators/<id>
+
+All request bodies must be JSON. Never send or expect passwordHash in the
+frontend. The backend accepts plaintext passwords only over HTTPS and stores
+only bcrypt hashes.
+

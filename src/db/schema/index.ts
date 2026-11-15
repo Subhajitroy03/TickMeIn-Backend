@@ -6,3 +6,4 @@ export * from './events';
 export * from './entries';
 export * from './checkin-attempts';
 export * from './support';
+export * from './moderators';

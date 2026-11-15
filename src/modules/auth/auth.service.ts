@@ -3,7 +3,7 @@ import { and, eq, gt } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { db } from '../../config/database';
 import { env } from '../../config/env';
-import { counterSessions, counters, type Counter, type CounterSession } from '../../db/schema';
+import { counterSessions, counters, moderators, type Counter, type CounterSession, type Moderator } from '../../db/schema';
 import { JWT_ISSUER } from '../../middleware/authenticate';
 import { AppError, unauthorized } from '../../utils/app-error';
 import { clock } from '../../utils/clock';
@@ -13,17 +13,36 @@ import { toCounterDto } from '../counters/counter.dto';
 import { getEvent, toEventDto } from '../events/event.service';
 import { endSessions, expireCounterSessions, lockCounter, refreshLiveStatus } from '../sessions/session.service';
 
-export async function adminLogin(email: string, password: string) {
-  const emailOk = email.toLowerCase() === env.ADMIN_EMAIL.toLowerCase();
+export async function adminLogin(input: { email: string; password: string }) {
+  const email = input.email.toLowerCase();
+  const emailOk = email === env.ADMIN_EMAIL.toLowerCase();
   // Always run bcrypt so timing does not reveal whether the email matched.
-  const passOk = await verifyPassword(password, env.ADMIN_PASSWORD_HASH);
-  if (!emailOk || !passOk) throw unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+  const passOk = await verifyPassword(input.password, env.ADMIN_PASSWORD_HASH);
+  if (emailOk && passOk) {
+    const exp = Math.floor((clock.now().getTime() + parseDurationMs(env.ADMIN_JWT_EXPIRES_IN)) / 1000);
+    const token = jwt.sign({ role: 'admin', exp }, env.JWT_SECRET, {
+      algorithm: 'HS256', issuer: JWT_ISSUER, subject: env.ADMIN_EMAIL.toLowerCase(), jwtid: crypto.randomUUID(),
+    });
+    return { token, tokenType: 'Bearer', expiresAt: new Date(exp * 1000), admin: { email: env.ADMIN_EMAIL.toLowerCase(), role: 'admin' } };
+  }
+
+  const [moderator] = await db.select().from(moderators).where(eq(moderators.email, email)).limit(1);
+  const moderatorPassOk = await verifyPassword(input.password, moderator?.passwordHash ?? DUMMY_HASH);
+  if (!moderator || !moderatorPassOk) throw unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
   // exp is derived from the app clock (same clock the guards use), not from jsonwebtoken's wall clock.
   const exp = Math.floor((clock.now().getTime() + parseDurationMs(env.ADMIN_JWT_EXPIRES_IN)) / 1000);
-  const token = jwt.sign({ role: 'admin', exp }, env.JWT_SECRET, {
-    algorithm: 'HS256', issuer: JWT_ISSUER, subject: env.ADMIN_EMAIL.toLowerCase(), jwtid: crypto.randomUUID(),
+  const token = jwt.sign({ role: 'moderator', exp }, env.JWT_SECRET, {
+    algorithm: 'HS256', issuer: JWT_ISSUER, subject: moderator.id, jwtid: crypto.randomUUID(),
   });
-  return { token, tokenType: 'Bearer', expiresAt: new Date(exp * 1000), admin: { email: env.ADMIN_EMAIL.toLowerCase() } };
+  return { token, tokenType: 'Bearer', expiresAt: new Date(exp * 1000), admin: { email: moderator.email, role: 'moderator' } };
+}
+
+export async function moderatorProfile(moderatorId: string): Promise<Pick<Moderator, 'id' | 'email' | 'role'>> {
+  const [moderator] = await db.select({
+    id: moderators.id, email: moderators.email, role: moderators.role,
+  }).from(moderators).where(eq(moderators.id, moderatorId)).limit(1);
+  if (!moderator) throw unauthorized('Invalid or malformed token', 'INVALID_TOKEN');
+  return moderator;
 }
 
 const sessionInfo = (s: CounterSession) => ({

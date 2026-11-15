@@ -77,6 +77,38 @@ describe('counter management', () => {
   });
 });
 
+describe('moderator management', () => {
+  it('creates, edits, logs in as, uses, and deletes a moderator without exposing the password', async () => {
+    const created = await asAdmin(at).post('/api/v1/admin/moderators')
+      .send({ email: 'moderator1@kratu.test', password: 'Moderator#Pass1' });
+    expect(created.status).toBe(201);
+    expect(created.body.data).toMatchObject({ email: 'moderator1@kratu.test', role: 'moderator' });
+    expect(JSON.stringify(created.body)).not.toMatch(/passwordHash|password_hash|Moderator#Pass1|\$2[aby]\$/);
+
+    const duplicate = await asAdmin(at).post('/api/v1/admin/moderators')
+      .send({ email: 'moderator1@kratu.test', password: 'Another#Pass1' });
+    expect(duplicate.status).toBe(409);
+
+    const id = created.body.data.id;
+    const updated = await asAdmin(at).put(`/api/v1/admin/moderators/${id}`)
+      .send({ email: 'moderator2@kratu.test', password: 'Updated#Pass1' });
+    expect(updated.body.data).toMatchObject({ id, email: 'moderator2@kratu.test', role: 'moderator' });
+
+    const login = await api().post('/api/v1/auth/admin/login')
+      .send({ email: 'moderator2@kratu.test', password: 'Updated#Pass1' });
+    expect(login.status).toBe(200);
+    expect(login.body.data.admin).toMatchObject({ email: 'moderator2@kratu.test', role: 'moderator' });
+    const moderatorToken = login.body.data.token;
+    expect((await asAdmin(moderatorToken).get('/api/v1/auth/admin/me')).body.data)
+      .toMatchObject({ id, email: 'moderator2@kratu.test', role: 'moderator' });
+    expect((await asAdmin(moderatorToken).get('/api/v1/admin/moderators')).status).toBe(200);
+
+    expect((await asAdmin(at).delete(`/api/v1/admin/moderators/${id}`)).body.data.deleted).toBe(true);
+    expect((await api().post('/api/v1/auth/admin/login')
+      .send({ email: 'moderator2@kratu.test', password: 'Updated#Pass1' })).status).toBe(401);
+  });
+});
+
 describe('event management', () => {
   it('views, updates and toggles the event', async () => {
     const g = await asAdmin(at).get('/api/v1/admin/event');

@@ -31,6 +31,15 @@ const globalLimiter = rateLimit({ name: 'global', windowSec: 60, max: env.RATE_L
 app.use('/api', (req, res, next) =>
   req.path.startsWith('/v1/checkins') || req.path === '/v1/health' ? next() : globalLimiter(req, res, next));
 
+app.get('/', (_req, res) => res.json({
+  success: true,
+  message: 'KRATU backend is running',
+  data: {
+    service: 'kratu-backend',
+    status: 'ok',
+    health: '/api/v1/health',
+  },
+}));
 app.get('/health', (_req, res) => res.json({ success: true, message: 'Healthy', data: { status: 'ok' } }));
 app.use('/api/v1', apiRouter);
 

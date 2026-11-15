@@ -110,6 +110,8 @@ describe('platform, security and structural guarantees', () => {
   });
 
   it('sets security headers and honours the CORS allowlist', async () => {
+    const root = await api().get('/');
+    expect(root.body).toMatchObject({ success: true, data: { service: 'kratu-backend', status: 'ok', health: '/api/v1/health' } });
     const ok = await api().get('/health').set('Origin', 'http://localhost:5173');
     expect(ok.headers['access-control-allow-origin']).toBe('http://localhost:5173');
     expect(ok.headers['x-content-type-options']).toBe('nosniff');

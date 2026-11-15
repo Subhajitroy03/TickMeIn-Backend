@@ -1,0 +1,1 @@
+ALTER TABLE "attendees" ADD COLUMN "meal_preference" varchar(20);

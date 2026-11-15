@@ -1,0 +1,460 @@
+KRATU BACKEND API HANDOFF
+Admin Authentication and Event Management
+
+1. BASE URL AND CORS
+
+The frontend must read the backend URL from its environment configuration.
+Do not hardcode http://localhost:3000 in frontend source code.
+
+Recommended Vite frontend variable:
+
+VITE_API_BASE_URL=http://localhost:3000/api/v1
+
+Recommended Next.js frontend variable:
+
+NEXT_PUBLIC_API_BASE_URL=http://localhost:3000/api/v1
+
+For production, replace the value with the deployed backend URL, for example:
+
+VITE_API_BASE_URL=https://api.example.com/api/v1
+
+The value should not end with a slash.
+
+If the frontend does not already have this variable, create it in the frontend
+environment file and restart the frontend development server after changing it.
+The backend repository does not contain the frontend project, so the variable
+must be added in the frontend repository.
+
+Configure the backend CORS allowlist in the backend .env file using FRONTEND_URL.
+Multiple frontend origins are supported as comma-separated values:
+
+FRONTEND_URL=http://localhost:5173,http://localhost:3001,https://admin.example.com
+
+The backend trims whitespace around each value and allows only exact origin
+matches. Include the protocol and port when applicable. Do not add a trailing
+slash:
+
+Correct:
+  FRONTEND_URL=http://localhost:5173,https://admin.example.com
+
+Incorrect:
+  FRONTEND_URL=http://localhost:5173/,https://admin.example.com/
+
+After changing FRONTEND_URL, restart or redeploy the backend. Requests without
+an Origin header are also allowed for native Android clients.
+
+All paths below are relative to the configured API base URL.
+Example:
+  Base URL: http://localhost:3000/api/v1
+  Login URL: http://localhost:3000/api/v1/auth/admin/login
+
+
+2. COMMON RESPONSE FORMAT
+
+Success:
+
+{
+  "success": true,
+  "message": "Human-readable message",
+  "data": {}
+}
+
+Error:
+
+{
+  "success": false,
+  "message": "Human-readable error message",
+  "error": {
+    "code": "ERROR_CODE",
+    "details": []
+  }
+}
+
+The details property may be omitted when there are no field-level details.
+
+
+3. ADMIN LOGIN
+
+POST /auth/admin/login
+
+Purpose:
+Authenticates the administrator configured by the backend environment.
+
+Request headers:
+
+Content-Type: application/json
+Accept: application/json
+
+Request body:
+
+{
+  "email": "admin@kratu.test",
+  "password": "the-admin-plaintext-password"
+}
+
+Validation:
+
+- email is required and must be a valid email address.
+- password is required.
+- Email comparison is case-insensitive.
+- The password is compared against the backend ADMIN_PASSWORD_HASH.
+- The frontend sends the plaintext password over HTTPS; it must never hash the
+  password in the browser.
+
+Successful response:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Login successful",
+  "data": {
+    "token": "<JWT_TOKEN>",
+    "tokenType": "Bearer",
+    "expiresAt": "2026-11-15T04:30:00.000Z",
+    "admin": {
+      "email": "admin@kratu.test"
+    }
+  }
+}
+
+Frontend behavior:
+
+- Store the returned token using the frontend authentication strategy.
+- Send it on every protected admin request:
+
+Authorization: Bearer <JWT_TOKEN>
+
+- Use expiresAt to determine when the token is no longer valid.
+- If an admin request returns TOKEN_EXPIRED or INVALID_TOKEN, clear the token
+  and redirect to the admin login screen.
+
+Possible errors:
+
+HTTP 401
+
+{
+  "success": false,
+  "message": "Invalid email or password",
+  "error": {
+    "code": "INVALID_CREDENTIALS"
+  }
+}
+
+HTTP 422:
+  VALIDATION_ERROR
+  Returned when the email or password format is invalid.
+
+HTTP 429:
+  RATE_LIMITED
+  Too many admin login attempts. Respect the Retry-After response header.
+
+
+4. ADMIN PROFILE / TOKEN CHECK
+
+GET /auth/admin/me
+
+Purpose:
+Checks whether the current admin token is valid and returns the administrator
+profile.
+
+Request headers:
+
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Successful response:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Administrator profile",
+  "data": {
+    "email": "admin@kratu.test",
+    "role": "admin"
+  }
+}
+
+Possible errors:
+
+HTTP 401 UNAUTHORIZED:
+  Authorization header is missing.
+
+HTTP 401 INVALID_TOKEN:
+  Token is malformed, signed incorrectly, or does not represent the
+  configured administrator.
+
+HTTP 401 TOKEN_EXPIRED:
+  The admin token has expired.
+
+HTTP 403 FORBIDDEN:
+  A valid counter token was used on an admin endpoint.
+
+
+5. ADMIN AUTHORIZATION RULE
+
+Every event-management endpoint requires:
+
+Authorization: Bearer <JWT_TOKEN>
+
+Only a token returned by POST /auth/admin/login is accepted.
+Counter tokens cannot access admin endpoints.
+
+
+6. CREATE EVENT
+
+POST /admin/event
+
+Purpose:
+Creates the event when the events table is empty.
+
+Request headers:
+
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Request body:
+
+{
+  "eventName": "KRATU",
+  "day1Date": "2026-11-20",
+  "day2Date": "2026-11-21",
+  "timezone": "Asia/Kolkata"
+}
+
+Field rules:
+
+- eventName: required, 1 to 200 characters.
+- day1Date: required, YYYY-MM-DD.
+- day2Date: required, YYYY-MM-DD.
+- day2Date must be later than day1Date.
+- timezone: optional, valid IANA timezone. Defaults to Asia/Kolkata.
+
+New events always start with status INACTIVE.
+
+Successful response:
+
+HTTP 201
+
+{
+  "success": true,
+  "message": "Event created",
+  "data": {
+    "id": "<EVENT_UUID>",
+    "eventName": "KRATU",
+    "day1Date": "2026-11-20",
+    "day2Date": "2026-11-21",
+    "timezone": "Asia/Kolkata",
+    "status": "INACTIVE",
+    "createdAt": "2026-11-14T15:30:00.000Z",
+    "updatedAt": "2026-11-14T15:30:00.000Z"
+  }
+}
+
+Possible errors:
+
+HTTP 409 EVENT_ALREADY_EXISTS:
+  An event already exists. Use PUT /admin/event to update it instead.
+
+HTTP 422 VALIDATION_ERROR:
+  Invalid or missing fields.
+
+HTTP 401 or 403:
+  Missing, invalid, expired, or non-admin token.
+
+
+7. GET EVENT
+
+GET /admin/event
+
+Purpose:
+Returns the current event configuration.
+
+Request headers:
+
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Successful response:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Event retrieved",
+  "data": {
+    "id": "<EVENT_UUID>",
+    "eventName": "KRATU",
+    "day1Date": "2026-11-20",
+    "day2Date": "2026-11-21",
+    "timezone": "Asia/Kolkata",
+    "status": "INACTIVE",
+    "createdAt": "2026-11-14T15:30:00.000Z",
+    "updatedAt": "2026-11-14T15:30:00.000Z"
+  }
+}
+
+Possible errors:
+
+HTTP 404 NOT_FOUND:
+  No event exists yet. The admin must call POST /admin/event first.
+
+
+8. UPDATE EVENT
+
+PUT /admin/event
+
+Purpose:
+Updates an existing event. Only supplied fields are changed.
+
+Request headers:
+
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Request body examples:
+
+Update all fields:
+
+{
+  "eventName": "KRATU 2026",
+  "day1Date": "2026-11-20",
+  "day2Date": "2026-11-21",
+  "timezone": "Asia/Kolkata"
+}
+
+Update only dates:
+
+{
+  "day1Date": "2026-12-01",
+  "day2Date": "2026-12-02"
+}
+
+At least one field must be provided.
+The same validation rules as event creation apply to supplied fields.
+day2Date must remain later than day1Date.
+
+Successful response:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Event updated",
+  "data": {
+    "id": "<EVENT_UUID>",
+    "eventName": "KRATU 2026",
+    "day1Date": "2026-12-01",
+    "day2Date": "2026-12-02",
+    "timezone": "Asia/Kolkata",
+    "status": "INACTIVE",
+    "createdAt": "2026-11-14T15:30:00.000Z",
+    "updatedAt": "2026-11-14T16:00:00.000Z"
+  }
+}
+
+Possible errors:
+
+HTTP 404 NOT_FOUND:
+  No event exists.
+
+HTTP 422 INVALID_EVENT_DATES:
+  Day 2 is not later than Day 1.
+
+HTTP 422 VALIDATION_ERROR:
+  Invalid date, timezone, empty update, or field length.
+
+
+9. ACTIVATE OR DEACTIVATE EVENT
+
+PATCH /admin/event/status
+
+Purpose:
+Changes whether check-ins are allowed.
+
+Request headers:
+
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer <JWT_TOKEN>
+
+Activate:
+
+{
+  "status": "ACTIVE"
+}
+
+Deactivate:
+
+{
+  "status": "INACTIVE"
+}
+
+Successful activation response:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Event activated",
+  "data": {
+    "id": "<EVENT_UUID>",
+    "eventName": "KRATU",
+    "day1Date": "2026-11-20",
+    "day2Date": "2026-11-21",
+    "timezone": "Asia/Kolkata",
+    "status": "ACTIVE",
+    "createdAt": "2026-11-14T15:30:00.000Z",
+    "updatedAt": "2026-11-14T16:10:00.000Z"
+  }
+}
+
+Important:
+
+- ACTIVE does not bypass the event dates.
+- Check-ins are accepted only on day1Date or day2Date in the configured
+  timezone.
+- An INACTIVE event rejects check-ins with EVENT_INACTIVE.
+- Outside the configured dates, check-ins are rejected with
+  EVENT_NOT_ACTIVE_DATE.
+
+Possible errors:
+
+HTTP 404 NOT_FOUND:
+  No event exists.
+
+HTTP 422 VALIDATION_ERROR:
+  status is not ACTIVE or INACTIVE.
+
+
+10. RECOMMENDED FRONTEND FLOW
+
+Admin login:
+
+1. Read the API base URL from the frontend environment variable.
+2. POST /auth/admin/login with email and password.
+3. Store the returned JWT.
+4. Call GET /auth/admin/me when restoring an existing admin session.
+5. Attach Authorization: Bearer <token> to event requests.
+
+First-time event setup:
+
+1. POST /admin/event.
+2. If the response is 409 EVENT_ALREADY_EXISTS, call GET /admin/event.
+3. Use PUT /admin/event to change event name, dates, or timezone.
+4. Use PATCH /admin/event/status with ACTIVE when check-in should open.
+5. Use PATCH /admin/event/status with INACTIVE when check-in should close.
+
+Frontend error handling:
+
+- 401: clear the token and redirect to login when the token is invalid or
+  expired.
+- 403: show an authorization error; the current token is not an admin token.
+- 404 on GET/PUT/status: prompt the admin to create the event.
+- 409 on create: load the existing event instead of showing a fatal error.
+- 422: show the validation message or field details.
+- 429 on login: disable repeated attempts until Retry-After expires.
+

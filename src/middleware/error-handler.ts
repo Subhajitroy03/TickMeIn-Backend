@@ -30,7 +30,7 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   if (e?.type === 'entity.too.large') return sendError(res, 400, 'PAYLOAD_TOO_LARGE', 'Request body too large');
   if (pgErrorCode(err) === '23505') return sendError(res, 409, 'CONFLICT', 'A record with the same unique value already exists');
   if (pgErrorCode(err) === '23503') return sendError(res, 409, 'CONFLICT', 'Operation blocked by related records');
-  if (pgErrorCode(err) === '55000') return sendError(res, 409, 'AUDIT_IMMUTABLE', 'Audit records cannot be modified or deleted');
+  if (pgErrorCode(err) === '55000') return sendError(res, 409, 'AUDIT_IMMUTABLE', 'Audit records cannot be modified');
 
   log.error({ err }, 'Unhandled error');
   return sendError(res, 500, 'INTERNAL_ERROR', 'An unexpected error occurred');

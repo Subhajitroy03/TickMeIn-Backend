@@ -6,7 +6,7 @@ export const counterSessions = pgTable(
   'counter_sessions',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    counterId: uuid('counter_id').notNull().references(() => counters.id, { onDelete: 'restrict' }),
+    counterId: uuid('counter_id').notNull().references(() => counters.id, { onDelete: 'cascade' }),
     /** JWT id of the issued token. Only the jti is stored, never the token itself. */
     tokenJti: varchar('token_jti', { length: 64 }).notNull().unique(),
     deviceIdSnapshot: varchar('device_id_snapshot', { length: 100 }).notNull(),

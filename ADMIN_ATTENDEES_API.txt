@@ -413,7 +413,7 @@ Possible errors:
 DELETE /admin/attendees/:id
 
 Purpose:
-Deletes an attendee only when the attendee has no check-in history or linked
+Deletes an attendee and cascades deletion to its related check-in entries and
 audit attempts.
 
 Successful response:
@@ -428,26 +428,11 @@ HTTP 200
   }
 }
 
-An attendee with any accepted entry or linked attempt cannot be deleted because
-deleting it would damage the audit history.
+Any related entries and attempts are permanently deleted with the attendee.
 
 Possible errors:
 
 - HTTP 404 NOT_FOUND: attendee does not exist.
-- HTTP 409 ATTENDEE_HAS_HISTORY: attendee has entries or attempts. The response
-  details include the counts:
-
-{
-  "success": false,
-  "message": "Attendee has check-in history and cannot be deleted; audit records must be preserved",
-  "error": {
-    "code": "ATTENDEE_HAS_HISTORY",
-    "details": {
-      "entries": 1,
-      "attempts": 2
-    }
-  }
-}
 
 - HTTP 422 VALIDATION_ERROR: id is not a valid UUID.
 

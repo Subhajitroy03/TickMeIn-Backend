@@ -52,9 +52,9 @@ attendees 1───* entries *───1 counters          entries also → eve
 checkin_attempts → attendees? counters? counter_sessions? events? entries?   (all nullable FKs)
 import_previews, rate_limits  (support tables: persisted import state + shared rate limiting)
 ```
-* All FKs are `ON DELETE RESTRICT`. Attendees with entries/attempts cannot be deleted (`409 ATTENDEE_HAS_HISTORY`); there is no counter delete endpoint (disable instead).
+* Parent FKs use `ON DELETE CASCADE`: deleting an attendee, counter, session, or event removes dependent entries and scan attempts.
 * `entries` and `checkin_attempts` carry **snapshots** (order id, name, operator, device, counter identifier), so later edits never rewrite history.
-* **Audit immutability**: migration `0001_audit_immutability.sql` installs triggers that reject `UPDATE`/`DELETE` on `entries` and `checkin_attempts` at the database level.
+* **Audit update protection**: migration `0001_audit_immutability.sql` and `0003_cascade_deletes.sql` keep entries and scan attempts immutable for updates; deletes are allowed through cascading parent deletion.
 * No unique constraint on `(attendee_id, event_day)`: repeat entries are the point.
 * `counters.is_enabled` (admin permission) and `counters.live_status` (is there a valid session right now) are separate and never conflated.
 

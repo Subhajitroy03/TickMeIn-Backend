@@ -20,16 +20,16 @@ export const ATTEMPT_STATUSES = [
 ] as const;
 export type AttemptStatus = (typeof ATTEMPT_STATUSES)[number];
 
-/** Append-only audit log. A DB trigger (see migrations) rejects UPDATE/DELETE. */
+/** Audit log. A DB trigger (see migrations) rejects UPDATE; deletes cascade with parent records. */
 export const checkinAttempts = pgTable(
   'checkin_attempts',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     submittedOrderId: varchar('submitted_order_id', { length: 255 }),
-    attendeeId: uuid('attendee_id').references(() => attendees.id, { onDelete: 'restrict' }),
-    eventId: uuid('event_id').references(() => events.id, { onDelete: 'restrict' }),
-    counterId: uuid('counter_id').references(() => counters.id, { onDelete: 'restrict' }),
-    sessionId: uuid('session_id').references(() => counterSessions.id, { onDelete: 'restrict' }),
+    attendeeId: uuid('attendee_id').references(() => attendees.id, { onDelete: 'cascade' }),
+    eventId: uuid('event_id').references(() => events.id, { onDelete: 'cascade' }),
+    counterId: uuid('counter_id').references(() => counters.id, { onDelete: 'cascade' }),
+    sessionId: uuid('session_id').references(() => counterSessions.id, { onDelete: 'cascade' }),
     operatorNameSnapshot: varchar('operator_name_snapshot', { length: 150 }),
     deviceIdSnapshot: varchar('device_id_snapshot', { length: 100 }),
     counterIdentifierSnapshot: varchar('counter_identifier_snapshot', { length: 50 }),
@@ -39,7 +39,7 @@ export const checkinAttempts = pgTable(
     rejectionReason: varchar('rejection_reason', { length: 255 }),
     idempotencyKey: varchar('idempotency_key', { length: 128 }),
     attemptedAt: timestamp('attempted_at', { withTimezone: true }).notNull(),
-    entryId: uuid('entry_id').references(() => entries.id, { onDelete: 'restrict' }),
+    entryId: uuid('entry_id').references(() => entries.id, { onDelete: 'cascade' }),
   },
   (t) => [
     // NULLs are distinct, so unauthenticated rows (counter_id NULL) never collide.

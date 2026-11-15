@@ -85,18 +85,9 @@ export async function updateAttendee(id: string, input: Partial<{ orderId: strin
   }
 }
 
-/** Attendees with any entry or linked attempt are protected: deleting them would orphan audit history. */
 export async function deleteAttendee(id: string) {
   await getOr404(id);
-  const [[e], [t]] = await Promise.all([
-    db.select({ n: count() }).from(entries).where(eq(entries.attendeeId, id)),
-    db.select({ n: count() }).from(checkinAttempts).where(eq(checkinAttempts.attendeeId, id)),
-  ]);
-  if (e.n > 0 || t.n > 0) {
-    throw conflict('Attendee has check-in history and cannot be deleted; audit records must be preserved', 'ATTENDEE_HAS_HISTORY',
-      { entries: e.n, attempts: t.n });
-  }
-  await db.delete(attendees).where(eq(attendees.id, id)); // FK RESTRICT is the backstop against races
+  await db.delete(attendees).where(eq(attendees.id, id));
   return { deleted: true };
 }
 

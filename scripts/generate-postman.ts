@@ -170,6 +170,8 @@ const collection = {
       { name: 'Entries export (Excel)', method: 'GET', path: 'api/v1/reports/entries', auth: 'admin', query: [['format', 'xlsx']] },
       { name: 'Attempts (accepted + rejected)', method: 'GET', path: 'api/v1/reports/attempts', auth: 'admin',
         query: [['page', '1'], ['pageSize', '25'], ['result', 'REJECTED', true], ['status', 'INVALID_CODE', true], ['eventDay', '', true], ['counterId', '', true], ['operator', '', true], ['orderId', '', true], ['from', '', true], ['to', '', true]] },
+      { name: 'Mark attempt not permitted', method: 'PATCH', path: 'api/v1/reports/attempts/{{attemptId}}/status', auth: 'admin',
+        body: { status: 'NOT_PERMITTED', rejectionReason: 'Manual review failed' } },
       { name: 'Rejected attempts report', method: 'GET', path: 'api/v1/reports/attempts', auth: 'admin', query: [['result', 'REJECTED']] },
       { name: 'Attempts export (Excel)', method: 'GET', path: 'api/v1/reports/attempts', auth: 'admin', query: [['format', 'xlsx']] },
       { name: 'Consolidated per-attendee report', method: 'GET', path: 'api/v1/reports/consolidated', auth: 'admin', query: [['sortBy', 'orderId'], ['sortOrder', 'asc'], ['format', 'json']] },

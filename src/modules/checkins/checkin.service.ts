@@ -24,6 +24,7 @@ export const REJECTIONS: Record<RejectionStatus, { http: number; message: string
   COUNTER_DISABLED: { http: 403, message: 'This counter has been disabled by the administrator' },
   COUNTER_INACTIVE: { http: 401, message: 'Counter session is no longer active. Please log in again' },
   COUNTER_NOT_ASSIGNED_TO_EVENT_DAY: { http: 403, message: 'This counter is not assigned to today\'s event day' },
+  NOT_PERMITTED: { http: 403, message: 'This scan has been marked as not permitted by the administrator' },
   UNAUTHORIZED: { http: 401, message: 'Authentication required' },
   RATE_LIMITED: { http: 429, message: 'Too many scan requests. Please slow down' },
   SERVER_ERROR: { http: 500, message: 'Check-in could not be processed' },

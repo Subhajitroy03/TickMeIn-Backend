@@ -80,6 +80,18 @@ describe('summary / dashboard', () => {
     expect((await get('/api/v1/reports/attempts?orderId=BAD-1')).body.data.items).toHaveLength(1);
   });
 
+  it('allows an admin to mark an attempt as not permitted', async () => {
+    const before = (await get('/api/v1/reports/attempts?status=ACCEPTED')).body.data.items[0];
+    const updated = await asAdmin(at).patch(`/api/v1/reports/attempts/${before.attemptId}/status`)
+      .send({ status: 'NOT_PERMITTED', rejectionReason: 'Manual review failed' });
+    expect(updated.status).toBe(200);
+    expect(updated.body.data).toMatchObject({ status: 'NOT_PERMITTED', rejectionReason: 'Manual review failed' });
+
+    const report = await get('/api/v1/reports/attempts?status=NOT_PERMITTED');
+    expect(report.body.data.pagination.total).toBe(1);
+    expect(report.body.data.items[0]).toMatchObject({ result: 'REJECTED', status: 'NOT_PERMITTED' });
+  });
+
   it('recent activity lists the latest attempts', async () => {
     const r = await get('/api/v1/reports/recent?limit=3');
     expect(r.body.data.items).toHaveLength(3);

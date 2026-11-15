@@ -26,6 +26,10 @@ export const dayReport = asyncHandler(async (req, res) => sendSuccess(res, await
 
 export const entries = asyncHandler((req, res) => paged<EntriesQuery>(req, res, 'entries', svc.entryColumns, svc.entriesReport));
 export const attempts = asyncHandler((req, res) => paged<AttemptsQuery>(req, res, 'attempts', svc.attemptColumns, svc.attemptsReport));
+export const updateAttemptStatus = asyncHandler(async (req, res) => {
+  const attempt = await svc.markAttemptNotPermitted(req.params.id, req.body.rejectionReason);
+  return sendSuccess(res, attempt, 'Attempt status updated');
+});
 export const consolidated = asyncHandler((req, res) => paged<ConsolidatedQuery>(req, res, 'consolidated', svc.consolidatedColumns, svc.consolidatedReport));
 
 async function grouped(req: Request, res: Response, name: string, columns: Column[], rowsFn: (q: GroupQuery) => Promise<Record<string, unknown>[]>) {

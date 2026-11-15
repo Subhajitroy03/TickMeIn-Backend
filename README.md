@@ -129,6 +129,11 @@ Success `201` (replay `200`):
             "entry": { "id": "…", "eventDay": "DAY_1", "counterId": "COUNTER_01", "deviceId": "DEVICE_01", "operator": "Operator 1", "scannedAt": "2026-11-20T10:30:00+05:30" },
             "replayed": false } }
 ```
+
+`GET /checkins/history` returns every scan attempt for the authenticated counter,
+including rejected scans. Each item includes `result` (`ACCEPTED` or `REJECTED`),
+`accepted`, `status`, and `rejectionReason`; rejected scans may have a null
+`attendeeName` and `attendeeId`.
 Rejections use `{ "success": false, "message": "…", "error": { "code": "<CODE>" } }`. The error code equals the audit status:
 
 | Code | HTTP | Meaning |

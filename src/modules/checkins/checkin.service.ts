@@ -10,7 +10,7 @@ import { isUniqueViolation } from '../../utils/db-errors';
 import { logger } from '../../utils/logger';
 import { offsetOf, pageResult } from '../../utils/pagination';
 import { formatInTimeZone, localDateString } from '../../utils/time';
-import { entryDto } from '../audit/audit.dto';
+import { attemptDto } from '../audit/audit.dto';
 import { recordAttempt, recordAttemptSafe } from '../audit/audit.service';
 import { getEvent } from '../events/event.service';
 
@@ -165,11 +165,18 @@ async function runCheckin(tx: Tx, input: Input): Promise<CheckinOutcome> {
 
 export async function checkinHistory(counterUuid: string, q: { page: number; pageSize: number; eventDay?: EventDay; sortOrder: 'asc' | 'desc' }) {
   const tz = (await getEvent()).timezone;
-  const where = and(eq(entries.counterId, counterUuid), q.eventDay ? eq(entries.eventDay, q.eventDay) : undefined);
+  const where = and(eq(checkinAttempts.counterId, counterUuid), q.eventDay ? eq(checkinAttempts.eventDay, q.eventDay) : undefined);
   const [rows, [{ total }]] = await Promise.all([
-    db.select().from(entries).where(where).orderBy(q.sortOrder === 'asc' ? asc(entries.scannedAt) : desc(entries.scannedAt))
+    db.select({ attempt: checkinAttempts, entry: entries }).from(checkinAttempts)
+      .leftJoin(entries, eq(entries.id, checkinAttempts.entryId))
+      .where(where).orderBy(q.sortOrder === 'asc' ? asc(checkinAttempts.attemptedAt) : desc(checkinAttempts.attemptedAt))
       .limit(q.pageSize).offset(offsetOf(q.page, q.pageSize)),
-    db.select({ total: count() }).from(entries).where(where),
+    db.select({ total: count() }).from(checkinAttempts).where(where),
   ]);
-  return pageResult(rows.map((e) => entryDto(e, tz)), total, q.page, q.pageSize);
+  return pageResult(rows.map(({ attempt, entry }) => ({
+    ...attemptDto(attempt, tz),
+    result: attempt.status === 'ACCEPTED' ? 'ACCEPTED' : 'REJECTED',
+    orderId: attempt.submittedOrderId,
+    attendeeName: entry?.attendeeNameSnapshot ?? null,
+  })), total, q.page, q.pageSize);
 }

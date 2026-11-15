@@ -217,4 +217,18 @@ describe('event activation concurrency', () => {
     expect(r.body.data.items).toHaveLength(1);
     expect(r.body.data.items[0].counterId).toBe('COUNTER_01');
   });
+
+  it('check-in history shows the result of accepted and rejected scans', async () => {
+    await scan(token, 'KRATU-00001');
+    await scan(token, 'INVALID-ORDER');
+
+    const r = await asAdmin(token).get('/api/v1/checkins/history?pageSize=50&sortOrder=asc');
+
+    expect(r.status).toBe(200);
+    expect(r.body.data.items).toHaveLength(2);
+    expect(r.body.data.items).toMatchObject([
+      { accepted: true, result: 'ACCEPTED', status: 'ACCEPTED', orderId: 'KRATU-00001', rejectionReason: null },
+      { accepted: false, result: 'REJECTED', status: 'INVALID_CODE', orderId: 'INVALID-ORDER', rejectionReason: 'Invalid barcode' },
+    ]);
+  });
 });

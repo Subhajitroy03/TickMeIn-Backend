@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, gte, lte, ne, sql, type SQL } from 'drizzle-orm';
 import { db } from '../../config/database';
 import { attendees, checkinAttempts, counters, entries } from '../../db/schema';
-import { notFound, unprocessable } from '../../utils/app-error';
+import { conflict, notFound, unprocessable } from '../../utils/app-error';
 import { offsetOf, pageResult } from '../../utils/pagination';
 import { formatInTimeZone, parseRangeBoundary } from '../../utils/time';
 import { attemptDto, entryDto } from '../audit/audit.dto';
@@ -147,13 +147,19 @@ export async function attemptsReport(q: AttemptsQuery, all: boolean) {
   return { items, total };
 }
 
-export async function markAttemptNotPermitted(id: string, rejectionReason?: string) {
+export async function updateAttemptStatus(id: string, status: 'ACCEPTED' | 'NOT_PERMITTED', rejectionReason?: string) {
   const [attempt] = await db.select().from(checkinAttempts).where(eq(checkinAttempts.id, id)).limit(1);
   if (!attempt) throw notFound('Attempt');
-  if (attempt.status === 'NOT_PERMITTED') return attempt;
+  if (attempt.status === status) return attempt;
+  if (status === 'ACCEPTED' && attempt.status !== 'NOT_PERMITTED') {
+    throw conflict('Only attempts marked as NOT_PERMITTED can be restored', 'INVALID_STATUS_TRANSITION');
+  }
 
   const [updated] = await db.update(checkinAttempts)
-    .set({ status: 'NOT_PERMITTED', rejectionReason: rejectionReason ?? 'Marked as not permitted by administrator' })
+    .set({
+      status,
+      rejectionReason: status === 'ACCEPTED' ? null : (rejectionReason ?? 'Marked as not permitted by administrator'),
+    })
     .where(eq(checkinAttempts.id, id))
     .returning();
   return updated;

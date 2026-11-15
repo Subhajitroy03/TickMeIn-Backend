@@ -90,6 +90,11 @@ describe('summary / dashboard', () => {
     const report = await get('/api/v1/reports/attempts?status=NOT_PERMITTED');
     expect(report.body.data.pagination.total).toBe(1);
     expect(report.body.data.items[0]).toMatchObject({ result: 'REJECTED', status: 'NOT_PERMITTED' });
+
+    const restored = await asAdmin(at).patch(`/api/v1/reports/attempts/${before.attemptId}/status`)
+      .send({ status: 'ACCEPTED' });
+    expect(restored.status).toBe(200);
+    expect(restored.body.data).toMatchObject({ status: 'ACCEPTED', rejectionReason: null });
   });
 
   it('recent activity lists the latest attempts', async () => {

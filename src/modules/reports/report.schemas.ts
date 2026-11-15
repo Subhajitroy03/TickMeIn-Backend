@@ -20,7 +20,7 @@ export const summaryQuery = z.object({ eventDay: filterShape.eventDay });
 export const dayParam = z.object({ day: z.enum(['DAY_1', 'DAY_2']) });
 export const attemptIdParam = z.object({ id: z.string().uuid() });
 export const updateAttemptStatusSchema = z.object({
-  status: z.literal('NOT_PERMITTED'),
+  status: z.enum(['ACCEPTED', 'NOT_PERMITTED']),
   rejectionReason: z.string().trim().min(1).max(255).optional(),
 });
 

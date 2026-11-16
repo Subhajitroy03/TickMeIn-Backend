@@ -3,7 +3,7 @@ import { hit } from '../../middleware/rate-limit';
 import { asyncHandler } from '../../utils/async-handler';
 import { sendSuccess } from '../../utils/response';
 import { currentEventStatus, recordAttemptSafe } from '../audit/audit.service';
-import { checkinHistory, processCheckin, REJECTIONS, rejectionBody } from './checkin.service';
+import { checkinHistory, lastAcceptedEntry, processCheckin, REJECTIONS, rejectionBody } from './checkin.service';
 import { clock } from '../../utils/clock';
 
 export const createCheckin = asyncHandler(async (req, res) => {
@@ -30,4 +30,8 @@ export const createCheckin = asyncHandler(async (req, res) => {
 export const history = asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   return sendSuccess(res, await checkinHistory(req.counterCtx!.counter.id, req.query as never), 'Check-in history retrieved');
+});
+export const lastAccepted = asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return sendSuccess(res, await lastAcceptedEntry(req.counterCtx!.counter.id), 'Last accepted entry retrieved');
 });

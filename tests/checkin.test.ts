@@ -231,4 +231,29 @@ describe('event activation concurrency', () => {
       { accepted: false, result: 'REJECTED', status: 'INVALID_CODE', orderId: 'INVALID-ORDER', rejectionReason: 'Invalid barcode' },
     ]);
   });
+
+  it('returns the last accepted entry without including rejected scans', async () => {
+    await scan(token, 'KRATU-00001');
+    await scan(token, 'INVALID-ORDER');
+
+    const r = await asAdmin(token).get('/api/v1/checkins/last-accepted');
+
+    expect(r.status).toBe(200);
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.body).toMatchObject({
+      success: true,
+      message: 'Last accepted entry retrieved',
+      data: {
+        attendee: { orderId: 'KRATU-00001', name: 'Test Attendee' },
+        entry: { orderId: 'KRATU-00001', counterId: 'COUNTER_01' },
+      },
+    });
+  });
+
+  it('returns null when the counter has no accepted entries', async () => {
+    const r = await asAdmin(token).get('/api/v1/checkins/last-accepted');
+
+    expect(r.status).toBe(200);
+    expect(r.body.data).toEqual({ attendee: null, entry: null });
+  });
 });

@@ -316,7 +316,68 @@ The event contains:
 - timezone
 
 
-8. RECOMMENDED FRONTEND FLOW
+8. LAST ACCEPTED ENTRY
+
+GET /checkins/last-accepted
+
+Purpose:
+Returns the most recent accepted entry created by the currently authenticated
+counter. Rejected scans are not included.
+
+Request headers:
+
+Accept: application/json
+Authorization: Bearer <COUNTER_JWT_TOKEN>
+
+Successful response when an accepted entry exists:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Last accepted entry retrieved",
+  "data": {
+    "attendee": {
+      "orderId": "KRATU-00001",
+      "name": "Test Attendee",
+      "company": "Acme",
+      "contactNo": "9876543210",
+      "registrationType": "VIP",
+      "email": "test@example.com",
+      "mealPreference": "Veg"
+    },
+    "entry": {
+      "id": "<ENTRY_UUID>",
+      "attendeeId": "<ATTENDEE_UUID>",
+      "eventDay": "DAY_1",
+      "orderId": "KRATU-00001",
+      "attendeeName": "Test Attendee",
+      "counterId": "COUNTER_01",
+      "deviceId": "DEVICE_01",
+      "operator": "Operator 1",
+      "scannedAt": "2026-11-20T10:30:00+05:30"
+    }
+  }
+}
+
+When the counter has not accepted any entry:
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Last accepted entry retrieved",
+  "data": {
+    "attendee": null,
+    "entry": null
+  }
+}
+
+The endpoint uses the counter identity from the bearer token. The frontend
+must not send a counter ID in the URL or query string.
+
+
+9. RECOMMENDED FRONTEND FLOW
 
 Application startup:
 

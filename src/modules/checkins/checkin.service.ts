@@ -10,7 +10,7 @@ import { isUniqueViolation } from '../../utils/db-errors';
 import { logger } from '../../utils/logger';
 import { offsetOf, pageResult } from '../../utils/pagination';
 import { formatInTimeZone, localDateString } from '../../utils/time';
-import { attemptDto } from '../audit/audit.dto';
+import { attemptDto, entryDto } from '../audit/audit.dto';
 import { recordAttempt, recordAttemptSafe } from '../audit/audit.service';
 import { getEvent } from '../events/event.service';
 
@@ -179,4 +179,29 @@ export async function checkinHistory(counterUuid: string, q: { page: number; pag
     orderId: attempt.submittedOrderId,
     attendeeName: entry?.attendeeNameSnapshot ?? null,
   })), total, q.page, q.pageSize);
+}
+
+export async function lastAcceptedEntry(counterUuid: string) {
+  const [row] = await db.select({ entry: entries, attendee: attendees, timezone: events.timezone })
+    .from(entries)
+    .innerJoin(attendees, eq(attendees.id, entries.attendeeId))
+    .innerJoin(events, eq(events.id, entries.eventId))
+    .where(eq(entries.counterId, counterUuid))
+    .orderBy(desc(entries.scannedAt))
+    .limit(1);
+
+  if (!row) return { attendee: null, entry: null };
+  const { entry: e, attendee: a, timezone } = row;
+  return {
+    attendee: {
+      orderId: a.orderId,
+      name: a.name,
+      company: a.company,
+      contactNo: a.contactNo,
+      registrationType: a.registrationType,
+      email: a.email,
+      mealPreference: a.mealPreference,
+    },
+    entry: entryDto(e, timezone),
+  };
 }

@@ -15,7 +15,7 @@ Admin dashboard  ──▶            (stateless, any instance can serve any req
 ```
 
 * **Modular monolith**: `src/modules/<module>/{routes,controller,service,schemas}`. Routes only wire middleware, controllers only translate HTTP, services hold all rules and all Drizzle queries.
-* **Stateless**: sessions, import previews, idempotency keys and rate-limit counters all live in PostgreSQL. There is no in-memory shared state and no background job (session expiry is evaluated lazily from `expires_at`).
+* **Stateless**: sessions, import previews and idempotency keys all live in PostgreSQL. There is no in-memory shared state and no background job (session expiry is evaluated lazily from `expires_at`).
 * **Authentication models**
   * *Admin*: one account from env vars (`ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`), HS256 JWT, no table. The same login route also accepts moderator emails.
   * *Moderator*: bcrypt credentials in `moderators`, stored with `role = moderator`, and HS256 JWTs with access to the same admin routes.
@@ -40,7 +40,7 @@ COMMIT                                ← success is returned only after this
 ```
 **Why deactivation is safe.** Admin activation/deactivation is a plain `UPDATE events`, which needs the row's exclusive lock. Scans hold a shared lock for their whole transaction, so the UPDATE waits for in-flight scans, and any scan that starts after it re-reads the committed status. A scan therefore can never be accepted after deactivation has taken effect (verified by a test that holds an uncommitted deactivation and proves a concurrent scan blocks, then is rejected).
 
-**Idempotency.** `UNIQUE(counter_id, idempotency_key)` on both `entries` and `checkin_attempts`. A retry returns the original entry (HTTP 200, `data.replayed = true`). Concurrent duplicates race on the unique index; the loser rolls back and returns the winner's result. Only *definitive* outcomes (ACCEPTED, INVALID_CODE, EVENT_INACTIVE, EVENT_NOT_ACTIVE_DATE, COUNTER_NOT_ASSIGNED_TO_EVENT_DAY) remember the key. Transient failures (auth, rate limit, server error) never consume it, so a queued scan can be retried after re-login. A *new* scan must use a *new* key.
+**Idempotency.** `UNIQUE(counter_id, idempotency_key)` on both `entries` and `checkin_attempts`. A retry returns the original entry (HTTP 200, `data.replayed = true`). Concurrent duplicates race on the unique index; the loser rolls back and returns the winner's result. Only *definitive* outcomes (ACCEPTED, INVALID_CODE, EVENT_INACTIVE, EVENT_NOT_ACTIVE_DATE, COUNTER_NOT_ASSIGNED_TO_EVENT_DAY) remember the key. Transient failures (auth, server error) never consume it, so a queued scan can be retried after re-login. A *new* scan must use a *new* key.
 
 **Lock ordering.** Everything that mutates sessions locks the counter row first (same order as the check-in transaction) so logout/disable/login can never deadlock with scans.
 
@@ -51,7 +51,7 @@ events (1 row: KRATU)
 counters 1───* counter_sessions
 attendees 1───* entries *───1 counters          entries also → events, counter_sessions
 checkin_attempts → attendees? counters? counter_sessions? events? entries?   (all nullable FKs)
-import_previews, rate_limits  (support tables: persisted import state + shared rate limiting)
+import_previews  (support table for persisted import state)
 ```
 * Parent FKs use `ON DELETE CASCADE`: deleting an attendee, counter, session, or event removes dependent entries and scan attempts.
 * `entries` and `checkin_attempts` carry **snapshots** (order id, name, operator, device, counter identifier), so later edits never rewrite history.
@@ -92,7 +92,6 @@ Generate `JWT_SECRET`: `node -e "console.log(require('crypto').randomBytes(48).t
 | `COUNTER_SESSION_TTL_HOURS` | no | default `14` |
 | `DUPLICATE_LOGIN_POLICY` | no | `reject` (default: 409 if a session is live) or `replace` (new login revokes the old session) |
 | `MAX_UPLOAD_MB`, `MAX_IMPORT_ROWS`, `IMPORT_PREVIEW_TTL_MINUTES` | no | 5 / 5000 / 60 |
-| `RATE_LIMIT_GLOBAL_PER_MIN`, `RATE_LIMIT_LOGIN_MAX`, `RATE_LIMIT_LOGIN_WINDOW_MIN`, `RATE_LIMIT_CHECKIN_PER_MIN` | no | 3000 / 10 / 15 / 120 |
 | `BCRYPT_ROUNDS`, `LOG_LEVEL` | no | 10 / info |
 
 Environment is validated with Zod at cold start; the process fails fast with a readable message (never printing secrets).
@@ -104,7 +103,7 @@ Environment is validated with Zod at cold start; the process fails fast with a r
 npm run typecheck
 npm test
 ```
-The suite rebuilds the test schema from the real migration files and runs against real PostgreSQL (no mocks): 103 tests covering auth/sessions, Excel import, check-in rules, idempotency, concurrency and event-deactivation races, audit trail and immutability, reports/exports, security headers/CORS, rate limiting, structural guarantees (no attendance-status column, no banned tables, Vercel entry shape) and an **execution of the entire Postman collection** against the app.
+The suite rebuilds the test schema from the real migration files and runs against real PostgreSQL (no mocks): tests covering auth/sessions, Excel import, check-in rules, idempotency, concurrency and event-deactivation races, audit trail and immutability, reports/exports, security headers/CORS, structural guarantees (no attendance-status column, no banned tables, Vercel entry shape) and an **execution of the entire Postman collection** against the app.
 
 ## 5. API summary (`/api/v1`)
 
@@ -149,7 +148,6 @@ Rejections use `{ "success": false, "message": "…", "error": { "code": "<CODE>
 | `COUNTER_NOT_ASSIGNED_TO_EVENT_DAY` | 403 | Counter not assigned to today |
 | `COUNTER_DISABLED` | 403 | Admin disabled the counter |
 | `COUNTER_INACTIVE` / `UNAUTHORIZED` | 401 | Session logged out / expired / revoked, or no valid token: the app should send the operator to the login screen |
-| `RATE_LIMITED` | 429 | Per-counter scan limit exceeded (`Retry-After` header) |
 | `SERVER_ERROR` | 500 | Transaction failed; nothing was committed, retry with the **same** idempotency key |
 | `VALIDATION_ERROR` | 422 | Bad input (no audit row: there is no identifiable scan) |
 
@@ -216,9 +214,8 @@ Run in order: **Auth → Admin login**, **Auth → Counter login**, **Admin / Ev
 * **Neon/Vercel not exercised live** (see above). Do a full Postman run against the deployed URL before the event.
 * **Device ID is an assigned label, not proof of physical identity.** It is recorded and snapshotted but a stolen password works from any device. Real device binding would need a pairing mechanism (out of scope per the spec). Per-counter passwords, session revocation and one-session-per-counter are the mitigations.
 * `bcryptjs` (pure-JS bcrypt, same hash format) is used instead of the native `bcrypt` package to avoid native-addon build problems on Vercel. Admin hashes from either library verify.
-* Rate limiting is a fixed-window counter in PostgreSQL and **fails open** if that table is unreachable, so a limiter fault can never block the gate. The per-IP limit is deliberately generous (20 devices may share a venue NAT IP); scans are limited per counter instead.
 * Excel parsing happens in memory: the 5 MB / 5000-row limits are the zip-bomb guard. Only the first worksheet is read.
 * Dates before/after the event are rejected `EVENT_NOT_ACTIVE_DATE` even if the event is ACTIVE; the day boundary is midnight in the event timezone.
-* The check-in transaction adds a rate-limit upsert, a session read and the transaction itself per scan (about 4 to 6 round-trips). With Neon and Vercel in the same region this is typically well under a second; 20 counters at human scan speed is a very light load.
+* The check-in transaction performs a session read and the transaction itself per scan. With Neon and Vercel in the same region this is typically well under a second.
 * The first request after idle may include a Neon compute wake-up and a Vercel cold start. Consider disabling Neon scale-to-zero (paid) or hitting `/api/v1/health` shortly before doors open.
 * Admin password change = change `ADMIN_PASSWORD_HASH` and redeploy; existing admin tokens remain valid until they expire (≤ 8 h) or `JWT_SECRET` is rotated.

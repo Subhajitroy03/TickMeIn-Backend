@@ -20,10 +20,6 @@ const envSchema = z.object({
   MAX_UPLOAD_MB: num(5),
   MAX_IMPORT_ROWS: num(5000),
   IMPORT_PREVIEW_TTL_MINUTES: num(60),
-  RATE_LIMIT_GLOBAL_PER_MIN: num(3000),
-  RATE_LIMIT_LOGIN_MAX: num(10),
-  RATE_LIMIT_LOGIN_WINDOW_MIN: num(15),
-  RATE_LIMIT_CHECKIN_PER_MIN: num(120),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   PORT: num(3000),
 });

@@ -143,14 +143,6 @@ HTTP 422
 
 Returned when loginId or password is missing or invalid.
 
-Rate limit:
-
-HTTP 429
-
-Repeated login attempts are rate-limited. The frontend should respect the
-Retry-After response header before allowing another attempt.
-
-
 4. COUNTER PROFILE / DETAILS
 
 Preferred endpoint:
@@ -413,5 +405,4 @@ Error handling:
 - 409 SESSION_ALREADY_ACTIVE: tell the operator to log out from the other
   device, unless the backend uses replace policy.
 - 422: show the validation message.
-- 429: wait for Retry-After before another login attempt.
 

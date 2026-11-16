@@ -26,13 +26,12 @@ export const REJECTIONS: Record<RejectionStatus, { http: number; message: string
   COUNTER_NOT_ASSIGNED_TO_EVENT_DAY: { http: 403, message: 'This counter is not assigned to today\'s event day' },
   NOT_PERMITTED: { http: 403, message: 'This scan has been marked as not permitted by the administrator' },
   UNAUTHORIZED: { http: 401, message: 'Authentication required' },
-  RATE_LIMITED: { http: 429, message: 'Too many scan requests. Please slow down' },
   SERVER_ERROR: { http: 500, message: 'Check-in could not be processed' },
 };
 
 /**
  * Statuses that are tied to the scan's own logical outcome. Only these remember the idempotency key,
- * so a later retry returns the ORIGINAL result. Transient failures (auth, rate limit, server error)
+ * so a later retry returns the ORIGINAL result. Transient failures (auth, server error)
  * never consume the key, so the same queued scan can be retried after re-login or a hiccup.
  */
 const KEYED_STATUSES = new Set<AttemptStatus>([

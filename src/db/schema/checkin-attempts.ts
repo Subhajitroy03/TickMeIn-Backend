@@ -16,7 +16,6 @@ export const ATTEMPT_STATUSES = [
   'COUNTER_NOT_ASSIGNED_TO_EVENT_DAY',
   'NOT_PERMITTED',
   'UNAUTHORIZED',
-  'RATE_LIMITED',
   'SERVER_ERROR',
 ] as const;
 export type AttemptStatus = (typeof ATTEMPT_STATUSES)[number];

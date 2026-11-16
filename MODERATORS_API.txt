@@ -200,9 +200,6 @@ HTTP 401 INVALID_CREDENTIALS:
 HTTP 422 VALIDATION_ERROR:
   The email or password is missing or malformed.
 
-HTTP 429 RATE_LIMITED:
-  Too many login attempts. Respect the Retry-After response header.
-
 
 5. ADMIN PROFILE / TOKEN CHECK
 

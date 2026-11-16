@@ -57,6 +57,13 @@
       "when": 1794771000000,
       "tag": "0007_moderator_email",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1794772000000,
+      "tag": "0008_remove_rate_limits",
+      "breakpoints": true
     }
   ]
 }

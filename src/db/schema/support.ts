@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, timestamp, jsonb, integer, bigint, primaryKey } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, timestamp, jsonb } from 'drizzle-orm/pg-core';
 
 /** Persisted Excel import previews (serverless instances share no memory). */
 export const importPreviews = pgTable('import_previews', {
@@ -14,14 +14,3 @@ export const importPreviews = pgTable('import_previews', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
 });
-
-/** Fixed-window shared rate limiter state. */
-export const rateLimits = pgTable(
-  'rate_limits',
-  {
-    key: varchar('key', { length: 255 }).notNull(),
-    windowStart: bigint('window_start', { mode: 'number' }).notNull(),
-    hits: integer('hits').notNull().default(0),
-  },
-  (t) => [primaryKey({ columns: [t.key, t.windowStart] })],
-);

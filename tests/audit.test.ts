@@ -109,10 +109,4 @@ describe('audit trail', () => {
     expect((await db.select().from(counters)).length).toBe(1);
   });
 
-  it('a rate-limited scan is audited as RATE_LIMITED and does not create an entry', async () => {
-    const { hit } = await import('../src/middleware/rate-limit');
-    const results = [];
-    for (let i = 0; i < 4; i++) results.push((await hit('unit-test', 60, 3)).allowed);
-    expect(results).toEqual([true, true, true, false]);
-  });
 });

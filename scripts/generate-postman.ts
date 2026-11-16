@@ -105,7 +105,7 @@ const collection = {
     folder('Counter operations', 'Used by the Android check-in devices. Counter identity always comes from the session token.', [
       { name: 'Counters me', method: 'GET', path: 'api/v1/counters/me', auth: 'counter' },
       { name: 'Create check-in', method: 'POST', path: 'api/v1/checkins', auth: 'counter', expect: [201, 200],
-        desc: '201 = new entry. Rejections: 404 INVALID_CODE, 403 EVENT_INACTIVE / EVENT_NOT_ACTIVE_DATE / COUNTER_NOT_ASSIGNED_TO_EVENT_DAY / COUNTER_DISABLED, 401 COUNTER_INACTIVE / UNAUTHORIZED, 429 RATE_LIMITED. A NEW idempotency key is generated for every send.',
+        desc: '201 = new entry. Rejections: 404 INVALID_CODE, 403 EVENT_INACTIVE / EVENT_NOT_ACTIVE_DATE / COUNTER_NOT_ASSIGNED_TO_EVENT_DAY / COUNTER_DISABLED, 401 COUNTER_INACTIVE / UNAUTHORIZED. A NEW idempotency key is generated for every send.',
         pre: [setVar('idempotencyKey', "pm.variables.replaceIn('{{$guid}}')"), setVar('lastIdempotencyKey', "pm.collectionVariables.get('idempotencyKey')")],
         body: { orderId: '{{orderId}}', idempotencyKey: '{{idempotencyKey}}' },
         test: [json, "pm.test('no attendance status fields', () => pm.expect(JSON.stringify(body)).to.not.match(/PRESENT|ABSENT/));"] },

@@ -741,7 +741,7 @@
                 }
               ]
             },
-            "description": "201 = new entry. Rejections: 404 INVALID_CODE, 403 EVENT_INACTIVE / EVENT_NOT_ACTIVE_DATE / COUNTER_NOT_ASSIGNED_TO_EVENT_DAY / COUNTER_DISABLED, 401 COUNTER_INACTIVE / UNAUTHORIZED, 429 RATE_LIMITED. A NEW idempotency key is generated for every send.",
+            "description": "201 = new entry. Rejections: 404 INVALID_CODE, 403 EVENT_INACTIVE / EVENT_NOT_ACTIVE_DATE / COUNTER_NOT_ASSIGNED_TO_EVENT_DAY / COUNTER_DISABLED, 401 COUNTER_INACTIVE / UNAUTHORIZED. A NEW idempotency key is generated for every send.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"orderId\": \"{{orderId}}\",\n  \"idempotencyKey\": \"{{idempotencyKey}}\"\n}",

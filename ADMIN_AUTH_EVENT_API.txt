@@ -145,11 +145,6 @@ HTTP 422:
   VALIDATION_ERROR
   Returned when the email or password format is invalid.
 
-HTTP 429:
-  RATE_LIMITED
-  Too many admin login attempts. Respect the Retry-After response header.
-
-
 4. ADMIN PROFILE / TOKEN CHECK
 
 GET /auth/admin/me
@@ -456,5 +451,4 @@ Frontend error handling:
 - 404 on GET/PUT/status: prompt the admin to create the event.
 - 409 on create: load the existing event instead of showing a fatal error.
 - 422: show the validation message or field details.
-- 429 on login: disable repeated attempts until Retry-After expires.
 

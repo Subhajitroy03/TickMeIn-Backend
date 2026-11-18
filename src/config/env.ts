@@ -7,6 +7,7 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DB_DRIVER: z.enum(['neon', 'pg']).default('neon'),
+  DB_POOL_MAX: z.coerce.number().int().positive().optional(),
   ADMIN_EMAIL: z.string().email(),
   ADMIN_PASSWORD_HASH: z
     .string()

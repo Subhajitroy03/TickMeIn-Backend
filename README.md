@@ -55,7 +55,7 @@ import_previews  (support table for persisted import state)
 ```
 * Parent FKs use `ON DELETE CASCADE`: deleting an attendee, counter, session, or event removes dependent entries and scan attempts.
 * `entries` and `checkin_attempts` carry **snapshots** (order id, name, operator, device, counter identifier), so later edits never rewrite history.
-* **Audit update protection**: migration `0001_audit_immutability.sql` and `0003_cascade_deletes.sql` keep entries and scan attempts immutable for updates; deletes are allowed through cascading parent deletion.
+* **Audit update protection**: migration `0001_audit_immutability.sql` and `0003_cascade_deletes.sql` keep entries immutable and keep scan-attempt fields immutable except for the controlled admin status transitions to `NOT_PERMITTED` and back to `ACCEPTED`; deletes are allowed through cascading parent deletion.
 * No unique constraint on `(attendee_id, event_day)`: repeat entries are the point.
 * `counters.is_enabled` (admin permission) and `counters.live_status` (is there a valid session right now) are separate and never conflated.
 
@@ -88,6 +88,7 @@ Generate `JWT_SECRET`: `node -e "console.log(require('crypto').randomBytes(48).t
 | `FRONTEND_URL` | yes | comma-separated CORS allowlist; native requests with no `Origin` are allowed |
 | `NODE_ENV` | yes | `production` on Vercel |
 | `DB_DRIVER` | no | `neon` (default) or `pg` |
+| `DB_POOL_MAX` | no | maximum database connections per process; defaults to 5 for Neon and 10 for `pg` |
 | `ADMIN_JWT_EXPIRES_IN` | no | default `8h` |
 | `COUNTER_SESSION_TTL_HOURS` | no | default `14` |
 | `DUPLICATE_LOGIN_POLICY` | no | `reject` (default: 409 if a session is live) or `replace` (new login revokes the old session) |
@@ -116,11 +117,13 @@ The suite rebuilds the test schema from the real migration files and runs agains
 | Counters (admin) | `GET/POST /admin/counters`, `GET/PUT /admin/counters/:id`, `PATCH /:id/status`, `POST /:id/reset-password`, `GET /:id/activity` |
 | Moderators (admin) | `GET/POST /admin/moderators`, `PUT/DELETE /admin/moderators/:id` |
 | Event (admin) | `POST/GET/PUT /admin/event`, `PATCH /admin/event/status` |
-| Reports (admin) | `GET /reports/summary` (dashboard; `?eventDay=`), `/reports/day/:day`, `/reports/entries`, `/reports/attempts`, `/reports/consolidated`, `/reports/counters`, `/reports/operators`, `/reports/recent` |
+| Reports (admin) | `GET /reports/summary` (dashboard; `?eventDay=`), `/reports/day/:day`, `/reports/entries`, `/reports/attempts`, `PATCH /reports/attempts/:id/status`, `/reports/consolidated`, `/reports/counters`, `/reports/operators`, `/reports/recent` |
 
 List endpoints take `page`, `pageSize` (≤100), `sortBy`, `sortOrder`. Report endpoints accept `eventDay`, `counterId`, `operator`, `orderId`, `from`, `to` (`YYYY-MM-DD` is interpreted in the event timezone, or a full ISO timestamp), attempts also `result=ACCEPTED|REJECTED` and `status=<code>`, and `format=json|csv|xlsx` (exports ignore pagination, capped at 50 000 rows). CSV cells that could be interpreted as formulas are prefixed with `'`.
 
 Spec §11 mapping: overall = `summary`; Day 1/2 = `day/:day`; consolidated = `consolidated`; counter-wise = `counters`; operator-wise = `operators`; attendee entry history = `entries?orderId=` or `/admin/attendees/:id/activity`; rejected attempts = `attempts?result=REJECTED`; recent = `recent`.
+
+Administrators can use `PATCH /reports/attempts/:id/status` to mark an attempt `NOT_PERMITTED` (with an optional `rejectionReason`) or restore a `NOT_PERMITTED` attempt to `ACCEPTED`. Other audit fields cannot be changed.
 
 ### Check-in responses
 Success `201` (replay `200`):

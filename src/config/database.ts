@@ -24,13 +24,13 @@ function createDb(): Db {
     const { Pool } = require('pg');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { drizzle } = require('drizzle-orm/node-postgres');
-    const pool = new Pool({ connectionString: env.DATABASE_URL, max: 10 });
+    const pool = new Pool({ connectionString: env.DATABASE_URL, max: env.DB_POOL_MAX ?? 10 });
     pool.on('error', (err: Error) => logger.error({ err }, 'pg pool error'));
     closable = pool;
     return drizzle(pool, { schema });
   }
   neonConfig.webSocketConstructor = ws;
-  const pool = new NeonPool({ connectionString: env.DATABASE_URL, max: 5 });
+  const pool = new NeonPool({ connectionString: env.DATABASE_URL, max: env.DB_POOL_MAX ?? 5 });
   pool.on('error', (err: Error) => logger.error({ err }, 'neon pool error'));
   closable = pool;
   return drizzleNeon(pool, { schema }) as unknown as Db;

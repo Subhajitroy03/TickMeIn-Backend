@@ -108,7 +108,7 @@ describe('entry report filters and attendee history', () => {
     const r = await get('/api/v1/reports/entries?orderId=B-1');
     expect(r.body.data.items[0]).toMatchObject({
       orderId: 'B-1', attendeeName: 'Beta', registrationType: 'Delegate', contactNo: '9876543210', email: 'b-1@example.com', company: 'Acme',
-      eventDay: 'DAY_1', counterId: 'COUNTER_02', deviceId: 'DEVICE_02', operator: 'Bob', scannedAt: '2026-11-20T10:30:00+05:30',
+      result: 'ACCEPTED', eventDay: 'DAY_1', counterId: 'COUNTER_02', deviceId: 'DEVICE_02', operator: 'Bob', scannedAt: '2026-11-20T10:30:00+05:30',
     });
     expect(r.body.data.items[0].entryId).toBeTruthy();
   });

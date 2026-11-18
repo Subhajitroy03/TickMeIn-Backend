@@ -88,6 +88,7 @@ export async function summary(filter: { eventDay?: 'DAY_1' | 'DAY_2' } = {}) {
 const ENTRY_COLUMNS: Column[] = [
   { header: 'Order ID', key: 'orderId' }, { header: 'Attendee Name', key: 'attendeeName', width: 26 },
   { header: 'Company', key: 'company', width: 24 }, { header: 'Registration Type', key: 'registrationType' }, { header: 'Meal Preference', key: 'mealPreference' },
+  { header: 'Result', key: 'result' },
   { header: 'Contact No.', key: 'contactNo' }, { header: 'Email Id', key: 'email', width: 28 },
   { header: 'Event Day', key: 'eventDay' }, { header: 'Counter ID', key: 'counterId' }, { header: 'Device ID', key: 'deviceId' },
   { header: 'Operator', key: 'operator', width: 22 }, { header: 'Scanned At', key: 'scannedAt', width: 26 },
@@ -101,13 +102,16 @@ export async function entriesReport(q: EntriesQuery, all: boolean) {
   const sortCol = { scannedAt: entries.scannedAt, orderId: entries.orderIdSnapshot, name: entries.attendeeNameSnapshot,
     eventDay: entries.eventDay, counterId: entries.counterIdentifierSnapshot, operator: entries.operatorNameSnapshot }[q.sortBy];
   const order = q.sortOrder === 'asc' ? asc(sortCol) : desc(sortCol);
-  let query = db.select({ e: entries, a: attendees }).from(entries).innerJoin(attendees, eq(attendees.id, entries.attendeeId))
+  let query = db.select({ e: entries, a: attendees, t: checkinAttempts }).from(entries).innerJoin(attendees, eq(attendees.id, entries.attendeeId))
+    .leftJoin(checkinAttempts, eq(checkinAttempts.entryId, entries.id))
     .where(where).orderBy(order, desc(entries.id)).$dynamic();
   query = all ? query.limit(EXPORT_ROW_LIMIT) : query.limit(q.pageSize).offset(offsetOf(q.page, q.pageSize));
   const [rows, [{ total }]] = await Promise.all([query, db.select({ total: count() }).from(entries).where(where)]);
-  const items = rows.map(({ e, a }) => ({
+  const items = rows.map(({ e, a, t }) => ({
     entryId: e.id, orderId: e.orderIdSnapshot, attendeeName: e.attendeeNameSnapshot, company: a.company,
-    registrationType: a.registrationType, mealPreference: a.mealPreference, contactNo: a.contactNo, email: a.email, eventDay: e.eventDay,
+    registrationType: a.registrationType, mealPreference: a.mealPreference,
+    result: t?.status === 'ACCEPTED' ? 'ACCEPTED' : 'REJECTED',
+    contactNo: a.contactNo, email: a.email, eventDay: e.eventDay,
     counterId: e.counterIdentifierSnapshot, deviceId: e.deviceIdSnapshot, operator: e.operatorNameSnapshot,
     scannedAt: formatInTimeZone(e.scannedAt, r.tz),
   }));

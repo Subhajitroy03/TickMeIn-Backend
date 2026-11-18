@@ -120,25 +120,74 @@ HTTP 200
   "data": {
     "items": [
       {
-        "entryId": "<ENTRY_UUID>",
-        "orderId": "KRATU-00001",
-        "attendeeName": "Asha Sharma",
-        "company": "Example Co",
-        "registrationType": "VIP",
-        "mealPreference": "VEG",
-        "contactNo": "9876543210",
-        "email": "asha@example.com",
-        "eventDay": "DAY_1",
-        "counterId": "COUNTER_01",
-        "deviceId": "DEVICE_01",
-        "operator": "Operator 1",
-        "scannedAt": "2026-11-20T10:30:00+05:30"
+        "entryId": "9c0f75ea-e337-46d4-af11-622f84484386",
+        "orderId": "16121542043",
+        "attendeeName": "ARIJIT SARKAR",
+        "company": "M.N.Dastur & Company Pvt. Ltd.",
+        "registrationType": "ISA Member",
+        "mealPreference": "NON_VEG",
+        "result": "ACCEPTED",
+        "contactNo": "9433209213",
+        "email": "sarkar.a@dastur.com",
+        "eventDay": "DAY_2",
+        "counterId": "TCS",
+        "deviceId": "Device-2",
+        "operator": "Sukrit Deb",
+        "scannedAt": "2026-11-16T23:23:07+05:30"
+      },
+      {
+        "entryId": "feb79f71-d132-44a3-81e0-6b9ef34da926",
+        "orderId": "16116797963",
+        "attendeeName": "Harriet Lewis",
+        "company": null,
+        "registrationType": "Delegate",
+        "mealPreference": "NON_VEG",
+        "result": "REJECTED",
+        "contactNo": null,
+        "email": "harriet.lewis@sapphirehospitality.example.com",
+        "eventDay": "DAY_2",
+        "counterId": "TCS",
+        "deviceId": "Device-2",
+        "operator": "Sukrit Deb",
+        "scannedAt": "2026-11-16T23:16:44+05:30"
+      },
+      {
+        "entryId": "2b856e63-c4c5-4680-8ba5-357d43fd0413",
+        "orderId": "16116294503",
+        "attendeeName": "Emily Roberts",
+        "company": null,
+        "registrationType": "Delegate",
+        "mealPreference": "NON_VEG",
+        "result": "REJECTED",
+        "contactNo": null,
+        "email": "emily.roberts@skylinerealty.example.com",
+        "eventDay": "DAY_2",
+        "counterId": "COUNTER_1",
+        "deviceId": "DEVICE_1",
+        "operator": "Subhajit Roy",
+        "scannedAt": "2026-11-16T01:38:34+05:30"
+      },
+      {
+        "entryId": "4a3bc240-937d-47ff-a67b-1c2ad66e2929",
+        "orderId": "16116914043",
+        "attendeeName": "Edward Young",
+        "company": "IOCL",
+        "registrationType": "Delegate",
+        "mealPreference": "NON_VEG",
+        "result": "REJECTED",
+        "contactNo": "8133000318",
+        "email": "bkdbarman@indianoil.in",
+        "eventDay": "DAY_2",
+        "counterId": "COUNTER_1",
+        "deviceId": "DEVICE_1",
+        "operator": "Subhajit Roy",
+        "scannedAt": "2026-11-16T01:38:26+05:30"
       }
     ],
     "pagination": {
       "page": 1,
       "pageSize": 25,
-      "total": 1,
+      "total": 4,
       "totalPages": 1
     }
   }
@@ -152,6 +201,7 @@ Response field meanings:
 - company: attendee company, or null.
 - registrationType: attendee registration type, or null.
 - mealPreference: VEG, NON_VEG, or null.
+- result: current scan result. ACCEPTED means the linked attempt status is ACCEPTED. REJECTED means the linked attempt status is any non-ACCEPTED status, including NOT_PERMITTED.
 - contactNo: attendee contact number, or null.
 - email: attendee email, or null.
 - eventDay: DAY_1 or DAY_2.
@@ -181,6 +231,7 @@ Attendee Name
 Company
 Registration Type
 Meal Preference
+Result
 Contact No.
 Email Id
 Event Day

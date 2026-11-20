@@ -1,6 +1,6 @@
 import { asyncHandler } from '../../utils/async-handler';
 import { sendSuccess } from '../../utils/response';
-import { checkinHistory, lastAcceptedEntry, processCheckin } from './checkin.service';
+import { checkinHistory, lastAcceptedEntry, listAttendeeOrderIds, processCheckin } from './checkin.service';
 
 export const createCheckin = asyncHandler(async (req, res) => {
   const { counter, session } = req.counterCtx!;
@@ -17,4 +17,8 @@ export const history = asyncHandler(async (req, res) => {
 export const lastAccepted = asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   return sendSuccess(res, await lastAcceptedEntry(req.counterCtx!.counter.id), 'Last accepted entry retrieved');
+});
+export const attendeeOrderIds = asyncHandler(async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return sendSuccess(res, await listAttendeeOrderIds(), 'Attendee order IDs retrieved');
 });

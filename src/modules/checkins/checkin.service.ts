@@ -204,3 +204,9 @@ export async function lastAcceptedEntry(counterUuid: string) {
     entry: entryDto(e, timezone),
   };
 }
+
+export async function listAttendeeOrderIds() {
+  return db.select({ orderId: attendees.orderId, name: attendees.name })
+    .from(attendees)
+    .orderBy(asc(attendees.orderId));
+}

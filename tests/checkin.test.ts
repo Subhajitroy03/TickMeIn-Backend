@@ -206,6 +206,29 @@ describe('event activation concurrency', () => {
     expect((await scan(token, 'KRATU-00001')).status).toBe(201);
   });
 
+  it('returns every attendee order ID and name to authenticated counters', async () => {
+    await makeAttendee('KRATU-00002', { name: 'Second Attendee' });
+
+    const r = await api().get('/api/v1/checkins/attendees')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(r.status).toBe(200);
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.body).toMatchObject({
+      success: true,
+      message: 'Attendee order IDs retrieved',
+    });
+    expect(r.body.data).toEqual([
+      { orderId: 'KRATU-00001', name: 'Test Attendee' },
+      { orderId: 'KRATU-00002', name: 'Second Attendee' },
+    ]);
+  });
+
+  it('requires counter authentication to list attendee order IDs', async () => {
+    const r = await api().get('/api/v1/checkins/attendees');
+    expect(r.status).toBe(401);
+  });
+
   it('check-in history lists only the counter\'s own entries', async () => {
     await makeCounter(2);
     const t2 = await loginToken(2);

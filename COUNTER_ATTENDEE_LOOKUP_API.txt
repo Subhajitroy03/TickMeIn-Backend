@@ -1,0 +1,435 @@
+KRATU BACKEND API HANDOFF
+Counter Attendee Lookup API for Order-ID Dropdown
+
+1. PURPOSE
+
+Use this API to load the attendee list for a counter application dropdown.
+The user can type an Order ID or name. The frontend filters the returned list
+and displays matching suggestions. When the user selects a suggestion, use its
+orderId for the existing check-in API.
+
+This endpoint does not perform check-in. It only returns attendee lookup data.
+
+
+2. BASE URL
+
+Read the backend API base URL from the frontend environment:
+
+VITE_API_BASE_URL=http://localhost:3000/api/v1
+
+Do not add a trailing slash.
+
+For this document:
+
+http://localhost:3000/api/v1
+
+The endpoint below is also available using the deployed backend URL.
+
+
+3. AUTHENTICATION
+
+The endpoint requires the counter session bearer token returned by:
+
+POST /auth/counter/login
+
+Send the token on every lookup request:
+
+Authorization: Bearer <COUNTER_JWT_TOKEN>
+
+
+4. REQUEST
+
+GET /api/v1/checkins/attendees
+
+Request headers:
+
+Accept: application/json
+Authorization: Bearer <COUNTER_JWT_TOKEN>
+
+Example request:
+
+GET http://localhost:3000/api/v1/checkins/attendees
+Accept: application/json
+Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
+
+This request has no query parameters and no request body.
+
+
+5. SUCCESS RESPONSE
+
+HTTP 200
+
+{
+  "success": true,
+  "message": "Attendee order IDs retrieved",
+  "data": [
+    {
+      "orderId": "KRATU-00001",
+      "name": "Test Attendee"
+    },
+    {
+      "orderId": "KRATU-00002",
+      "name": "Second Attendee"
+    }
+  ]
+}
+
+Data fields:
+
+- data: Array of attendees.
+- data[].orderId: The exact barcode/Order ID to send to the check-in API.
+- data[].name: The attendee name to show in dropdown suggestions.
+
+The list is sorted by orderId. The backend does not limit or paginate this
+endpoint. Cache the returned list in frontend memory or session storage and
+filter it locally instead of calling the API while every character is typed.
+
+
+6. UNAUTHENTICATED RESPONSE
+
+HTTP 401
+
+{
+  "success": false,
+  "message": "Authentication required",
+  "error": {
+    "code": "UNAUTHORIZED"
+  }
+}
+
+If the counter session expires or is logged out, redirect the user to the
+counter login screen.
+
+
+7. DISABLED OR INACTIVE COUNTER RESPONSE
+
+HTTP 403
+
+{
+  "success": false,
+  "message": "This counter has been disabled by the administrator",
+  "error": {
+    "code": "COUNTER_DISABLED"
+  }
+}
+
+The frontend should display the response message and stop lookup/check-in
+actions.
+
+
+8. FRONTEND INTEGRATION
+
+Load the list once after successful counter login or when the lookup page opens.
+
+Fetch example using JavaScript:
+
+const baseUrl = import.meta.env.VITE_API_BASE_URL;
+const token = counterSession.token;
+
+const response = await fetch(`${baseUrl}/checkins/attendees`, {
+  method: 'GET',
+  headers: {
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+  },
+});
+
+const body = await response.json();
+
+if (!response.ok) {
+  throw new Error(body.message || 'Unable to load attendee list');
+}
+
+const attendees = body.data;
+
+Each attendee should remain in this form:
+
+{
+  orderId: 'KRATU-00001',
+  name: 'Test Attendee'
+}
+
+
+9. DROPDOWN SEARCH
+
+Normalize both the typed text and attendee values before filtering:
+
+function normalize(value) {
+  return String(value).trim().toLowerCase();
+}
+
+function getSuggestions(attendees, typedText) {
+  const search = normalize(typedText);
+
+  if (!search) {
+    return attendees.slice(0, 20);
+  }
+
+  return attendees
+    .filter((attendee) =>
+      normalize(attendee.orderId).includes(search) ||
+      normalize(attendee.name).includes(search)
+    )
+    .slice(0, 20);
+}
+
+Example state:
+
+let attendees = [];
+let typedText = '';
+let selectedAttendee = null;
+let suggestions = [];
+
+When the input changes:
+
+typedText = inputValue;
+selectedAttendee = null;
+suggestions = getSuggestions(attendees, typedText);
+
+Use a maximum of 20 suggestions for fast rendering.
+
+
+10. DROPDOWN ITEM DISPLAY
+
+Display:
+
+KRATU-00001 - Test Attendee
+
+The visible label can contain both fields, but the saved value must be the exact
+orderId.
+
+Example dropdown item:
+
+<button
+  type="button"
+  onClick={() => selectAttendee(attendee)}
+>
+  {attendee.orderId} - {attendee.name}
+</button>
+
+Example selection handler:
+
+function selectAttendee(attendee) {
+  selectedAttendee = attendee;
+  typedText = `${attendee.orderId} - ${attendee.name}`;
+  suggestions = [];
+}
+
+Only call the check-in API after the user has selected an attendee. Do not rely
+only on visible text as the selected value.
+
+
+11. CHECK-IN AFTER SELECTION
+
+Existing check-in endpoint:
+
+POST /api/v1/checkins
+
+Request:
+
+{
+  "orderId": "KRATU-00001",
+  "idempotencyKey": "unique-key-for-this-button-action"
+}
+
+Send the exact selected orderId:
+
+const response = await fetch(`${baseUrl}/checkins`, {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+  },
+  body: JSON.stringify({
+    orderId: selectedAttendee.orderId,
+    idempotencyKey: crypto.randomUUID(),
+  }),
+});
+
+const body = await response.json();
+
+if (!response.ok) {
+  throw new Error(body.message || 'Check-in failed');
+}
+
+Successful check-in response:
+
+HTTP 201
+
+{
+  "success": true,
+  "message": "Check-in successful",
+  "data": {
+    "attendee": {
+      "orderId": "KRATU-00001",
+      "name": "Test Attendee"
+    },
+    "entry": {
+      "id": "<ENTRY_UUID>",
+      "eventDay": "DAY_1",
+      "counterId": "COUNTER_01",
+      "deviceId": "DEVICE_01",
+      "operator": "Operator 1",
+      "scannedAt": "2026-11-20T10:30:00+05:30"
+    },
+    "replayed": false
+  }
+}
+
+
+12. SUGGESTION BEHAVIOR RULES
+
+- Search both orderId and name.
+- Make matching case-insensitive.
+- Trim surrounding whitespace.
+- Show 20 suggestions by default/maximum.
+- Do not call the lookup API for every typed character.
+- Load the list once and filter locally.
+- Store the selected orderId separately from the display text.
+- When the text changes after selection, clear selectedAttendee.
+- Disable check-in until an attendee is selected.
+- Use a unique idempotencyKey for each separate check-in action.
+
+
+13. TYPESCRIPT TYPES
+
+export interface AttendeeLookup {
+  orderId: string;
+  name: string;
+}
+
+export interface ApiEnvelope<T> {
+  success: boolean;
+  message: string;
+  data: T;
+}
+
+export type AttendeeLookupResponse =
+  ApiEnvelope<AttendeeLookup[]>;
+
+
+14. REACT EXAMPLE
+
+import { useEffect, useMemo, useState } from 'react';
+
+interface Attendee {
+  orderId: string;
+  name: string;
+}
+
+export function AttendeeLookup() {
+  const [attendees, setAttendees] = useState<Attendee[]>([]);
+  const [input, setInput] = useState('');
+  const [selected, setSelected] = useState<Attendee | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const loadAttendees = async () => {
+      try {
+        const token = localStorage.getItem('counterToken');
+        const baseUrl = import.meta.env.VITE_API_BASE_URL;
+
+        const response = await fetch(`${baseUrl}/checkins/attendees`, {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+        });
+
+        const body = await response.json();
+        if (!response.ok) {
+          throw new Error(body.message || 'Unable to load attendees');
+        }
+
+        setAttendees(body.data);
+      } catch (caughtError) {
+        setError(
+          caughtError instanceof Error
+            ? caughtError.message
+            : 'Unable to load attendees'
+        );
+      }
+    };
+
+    loadAttendees();
+  }, []);
+
+  const suggestions = useMemo(() => {
+    const search = input.trim().toLowerCase();
+    if (!search) return attendees.slice(0, 20);
+
+    return attendees
+      .filter((attendee) =>
+        attendee.orderId.toLowerCase().includes(search) ||
+        attendee.name.toLowerCase().includes(search)
+      )
+      .slice(0, 20);
+  }, [attendees, input]);
+
+  const selectAttendee = (attendee: Attendee) => {
+    setSelected(attendee);
+    setInput(`${attendee.orderId} - ${attendee.name}`);
+  };
+
+  const checkIn = async () => {
+    if (!selected) return;
+
+    const token = localStorage.getItem('counterToken');
+    const baseUrl = import.meta.env.VITE_API_BASE_URL;
+
+    const response = await fetch(`${baseUrl}/checkins`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        orderId: selected.orderId,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    });
+
+    const body = await response.json();
+    if (!response.ok) {
+      setError(body.message || 'Check-in failed');
+      return;
+    }
+
+    setError('');
+  };
+
+  return (
+    <div>
+      <input
+        value={input}
+        placeholder="Type Order ID or name"
+        onChange={(event) => {
+          setInput(event.target.value);
+          setSelected(null);
+        }}
+      />
+
+      {selected === null && suggestions.length > 0 && (
+        <div>
+          {suggestions.map((attendee) => (
+            <button
+              type="button"
+              key={attendee.orderId}
+              onClick={() => selectAttendee(attendee)}
+            >
+              {attendee.orderId} - {attendee.name}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {error && <p>{error}</p>}
+
+      <button type="button" disabled={!selected} onClick={checkIn}>
+        Check In
+      </button>
+    </div>
+  );
+}

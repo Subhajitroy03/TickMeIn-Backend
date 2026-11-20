@@ -16,6 +16,7 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
     "db:seed:dev": "tsx src/db/seed-dev.ts",
+    "export:attendees": "tsx scripts/export-attendees.ts",
     "hash-password": "tsx scripts/hash-password.ts",
     "postman": "tsx scripts/generate-postman.ts",
     "test": "vitest run",

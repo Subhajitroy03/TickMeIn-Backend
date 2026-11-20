@@ -1,4 +1,4 @@
-# KRATU Event Check-in Backend
+Event Check-in Backend
 
 Express + TypeScript + Drizzle ORM + Neon PostgreSQL, deployed as a Vercel serverless function.
 Two event days (20 and 21 Nov 2026, `Asia/Kolkata`), about 250 attendees, 20 Android check-in counters scanning Code 128 barcodes whose value is the attendee's **Order ID**.

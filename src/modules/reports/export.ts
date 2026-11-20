@@ -37,6 +37,10 @@ export async function toXlsx(columns: Column[], rows: Row[], sheetName: string):
     }
     ws.addRow(out);
   }
+  ws.autoFilter = {
+    from: 'A1',
+    to: `${ws.getColumn(columns.length).letter}${Math.max(1, rows.length + 1)}`,
+  };
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 

@@ -114,6 +114,7 @@ The suite rebuilds the test schema from the real migration files and runs agains
 | Auth | `POST /auth/admin/login` (admin or moderator email and password), `GET /auth/admin/me`, `POST /auth/counter/login`, `POST /auth/counter/logout`, `GET /auth/counter/me` |
 | Counter ops | `GET /counters/me`, `POST /checkins`, `GET /checkins/attendees`, `GET /checkins/history`, `GET /checkins/last-accepted` |
 | Attendees (admin) | `GET/POST /admin/attendees`, `GET/PUT/DELETE /admin/attendees/:id`, `GET /admin/attendees/:id/activity`, `POST /admin/attendees/import/preview`, `POST /admin/attendees/import/confirm` |
+| Attendee export (admin) | `GET /admin/export/attendees` (full URL: `GET /api/v1/admin/export/attendees`) |
 | Counters (admin) | `GET/POST /admin/counters`, `GET/PUT /admin/counters/:id`, `PATCH /:id/status`, `POST /:id/reset-password`, `GET /:id/activity` |
 | Moderators (admin) | `GET/POST /admin/moderators`, `PUT/DELETE /admin/moderators/:id` |
 | Event (admin) | `POST/GET/PUT /admin/event`, `PATCH /admin/event/status` |

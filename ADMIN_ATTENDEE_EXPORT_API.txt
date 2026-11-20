@@ -1,0 +1,218 @@
+KRATU BACKEND API HANDOFF
+Admin Attendee Excel Export
+
+1. PURPOSE
+
+GET /api/v1/admin/export/attendees exports the latest attendee records and
+entry statistics as a downloadable Microsoft Excel .xlsx file.
+
+The export contains all attendees. It does not use pagination and does not
+modify or create any database records.
+
+The endpoint is serverless-compatible and generates the workbook in memory.
+It does not save a temporary file on the server.
+
+
+2. BASE URL AND AUTHENTICATION
+
+Required endpoint:
+
+GET /api/v1/admin/export/attendees
+
+Local example:
+
+http://localhost:3000/api/v1/admin/export/attendees
+
+Every request requires an admin or moderator JWT in the Authorization header:
+
+Authorization: Bearer <ADMIN_JWT_TOKEN>
+
+Only admin and moderator roles are allowed. Counter tokens receive HTTP 403
+FORBIDDEN. Requests with no token or an invalid token receive HTTP 401.
+
+The token is obtained from:
+
+POST /api/v1/auth/admin/login
+
+The frontend should:
+
+- Set Accept: application/octet-stream or application/vnd.openxmlformats-
+  officedocument.spreadsheetml.sheet.
+- Handle the response as binary data or use a browser download/navigation flow.
+- Expose Content-Disposition through CORS. It is already exposed by the
+  backend as X-Request-Id and Content-Disposition.
+
+
+3. REQUEST
+
+Request headers:
+
+Authorization: Bearer <ADMIN_OR_MODERATOR_JWT_TOKEN>
+
+No request body or query parameters are required.
+
+Example:
+
+GET /api/v1/admin/export/attendees
+Authorization: Bearer eyJ...
+
+
+4. SUCCESSFUL DOWNLOAD RESPONSE
+
+HTTP 200
+
+Content-Type:
+
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+
+Content-Disposition:
+
+attachment; filename="attendees-YYYYMMDD.xlsx"
+
+The response body is the raw XLSX binary file.
+
+The workbook contains one worksheet named Attendees.
+
+
+5. EXCEL COLUMNS
+
+The worksheet header row contains these columns, in this order:
+
+1. Attendee ID
+2. Order ID
+3. Name
+4. Company
+5. Contact Number
+6. Registration Type
+7. Email
+8. Meal Preference
+9. Created At
+10. Updated At
+11. Day 1 Entries
+12. Day 2 Entries
+13. Total Entries
+14. First Entry Timestamp
+15. Last Entry Timestamp
+
+Formatting:
+
+- The header row is bold.
+- The header row is frozen.
+- Column widths are configured for readability.
+- Excel filtering is enabled across the header and data range.
+- Created, updated, and entry timestamps are ISO-8601 strings.
+- Optional attendee fields are exported as blank cells when NULL.
+- First Entry Timestamp and Last Entry Timestamp are blank when the attendee
+  has no entries.
+
+
+6. ENTRY STATISTICS
+
+Statistics are calculated by joining attendees with entries:
+
+- Total Entries: total accepted entry records for the attendee.
+- Day 1 Entries: entries whose event day is DAY_1.
+- Day 2 Entries: entries whose event day is DAY_2.
+- First Entry Timestamp: minimum entry scannedAt value.
+- Last Entry Timestamp: maximum entry scannedAt value.
+
+Repeat scans are counted individually. An attendee with no entries has zero
+Day 1 entries, zero Day 2 entries, zero total entries, and blank first/last
+timestamps.
+
+
+7. EMPTY DATABASE
+
+When no attendees exist, the endpoint still returns HTTP 200 with a valid
+XLSX workbook. The file contains the formatted header row and no attendee
+data rows.
+
+
+8. ERROR RESPONSES
+
+HTTP 401 UNAUTHORIZED
+
+No Authorization header was supplied:
+
+{
+  "success": false,
+  "message": "Authentication required",
+  "error": {
+    "code": "UNAUTHORIZED"
+  }
+}
+
+HTTP 401 INVALID_TOKEN
+
+The token is invalid or malformed.
+
+HTTP 403 FORBIDDEN
+
+The authenticated role is not admin or moderator.
+
+HTTP 500 ATTENDEE_EXPORT_FAILED
+
+The database query or workbook generation failed:
+
+{
+  "success": false,
+  "message": "Could not generate the attendee export",
+  "error": {
+    "code": "ATTENDEE_EXPORT_FAILED"
+  }
+}
+
+
+9. FRONTEND DOWNLOAD EXAMPLES
+
+Browser fetch and Blob download:
+
+const token = localStorage.getItem("adminToken");
+
+const response = await fetch("/api/v1/admin/export/attendees", {
+  headers: {
+    Authorization: `Bearer ${token}`,
+  },
+});
+
+if (!response.ok) {
+  throw new Error("Unable to download attendee export");
+}
+
+const blob = await response.blob();
+const disposition = response.headers.get("Content-Disposition");
+const filenameMatch = disposition?.match(/filename="([^"]+)"/);
+
+const url = URL.createObjectURL(blob);
+const link = document.createElement("a");
+link.href = url;
+link.download = filenameMatch?.[1] ?? "attendees.xlsx";
+document.body.appendChild(link);
+link.click();
+link.remove();
+URL.revokeObjectURL(url);
+
+Direct browser download URL:
+
+window.open(
+  `${API_BASE_URL}/admin/export/attendees`,
+  "_blank"
+);
+
+For direct browser navigation, the Authorization header must still be added
+by the frontend HTTP client or by an authenticated fetch/download flow.
+
+
+10. IMPLEMENTATION
+
+The endpoint follows the existing architecture:
+
+- Route: src/modules/attendees/attendee-export.routes.ts
+- Controller: src/modules/attendees/attendee-export.controller.ts
+- Export service: src/modules/attendees/attendee-export.service.ts
+- Shared XLSX formatting: src/modules/reports/export.ts
+- Database: existing Drizzle configuration and Neon/pg database setup
+
+The service uses a left join between attendees and entries, so attendees
+with no entries are included. It uses writeBuffer() to create the XLSX
+buffer in memory and returns the buffer directly as the HTTP response.

@@ -12,6 +12,7 @@ import { moderatorRoutes } from '../modules/moderators/moderator.routes';
 import { counterOnly } from '../middleware/authenticate';
 import { sendSuccess } from '../utils/response';
 import { asyncHandler } from '../utils/async-handler';
+import { attendeeExportRoutes } from '../modules/attendees/attendee-export.routes';
 
 export const apiRouter = Router();
 
@@ -29,6 +30,7 @@ apiRouter.use('/admin/attendees', attendeeRoutes);
 apiRouter.use('/admin/counters', adminCounterRoutes);
 apiRouter.use('/admin/event', eventRoutes);
 apiRouter.use('/admin/moderators', moderatorRoutes);
+apiRouter.use('/admin/export', attendeeExportRoutes);
 apiRouter.get('/counters/me', counterOnly, counterMe);
 apiRouter.use('/checkins', checkinRoutes);
 apiRouter.use('/reports', reportRoutes);

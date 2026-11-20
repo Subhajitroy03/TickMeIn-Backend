@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import ExcelJS from 'exceljs';
 import { sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { db } from '../src/config/database';
@@ -9,6 +10,29 @@ let at: string;
 beforeEach(async () => { await resetDb(); await seedEvent(); at = await adminToken(); });
 
 describe('attendee management', () => {
+  it('exports attendees as a protected, formatted XLSX workbook', async () => {
+    await makeAttendee('EXPORT-1', { name: 'Exported Person', company: 'Export Co' });
+
+    expect((await api().get('/api/v1/admin/export/attendees')).status).toBe(401);
+    expect((await api().get('/api/admin/export/attendees')).status).toBe(404);
+    const r = await asAdmin(at).get('/api/v1/admin/export/attendees').buffer(true)
+      .parse((res, cb) => { const chunks: Buffer[] = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks))); });
+
+    expect(r.status).toBe(200);
+    expect(r.headers['content-type']).toMatch(/spreadsheetml/);
+    expect(r.headers['content-disposition']).toMatch(/attachment; filename="attendees-\d{8}\.xlsx"/);
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(r.body as ExcelJS.Buffer);
+    const ws = wb.worksheets[0];
+    expect(ws.getRow(1).getCell(1).value).toBe('Attendee ID');
+    expect(ws.getRow(1).getCell(2).value).toBe('Order ID');
+    expect(ws.getRow(1).font.bold).toBe(true);
+    expect(ws.views[0].state).toBe('frozen');
+    expect(ws.autoFilter).toBeTruthy();
+    expect(ws.getRow(2).getCell(2).value).toBe('EXPORT-1');
+  });
+
   it('creates, reads, updates and deletes an attendee; blocks duplicate Order IDs', async () => {
     const c = await asAdmin(at).post('/api/v1/admin/attendees').send({ orderId: 'K-100', name: 'Dana', contactNo: '0123456789', email: '', mealPreference: 'non-veg' });
     expect(c.status).toBe(201);

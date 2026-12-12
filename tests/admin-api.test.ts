@@ -4,7 +4,7 @@ import ExcelJS from 'exceljs';
 import { sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { db } from '../src/config/database';
-import { adminToken, api, asAdmin, makeAttendee, makeCounter, resetDb, seedEvent } from './helpers';
+import { adminToken, api, asAdmin, counterLogin, makeAttendee, makeCounter, resetDb, seedEvent } from './helpers';
 
 let at: string;
 beforeEach(async () => { await resetDb(); await seedEvent(); at = await adminToken(); });
@@ -27,10 +27,12 @@ describe('attendee management', () => {
     const ws = wb.worksheets[0];
     expect(ws.getRow(1).getCell(1).value).toBe('Attendee ID');
     expect(ws.getRow(1).getCell(2).value).toBe('Order ID');
+    expect(ws.getRow(1).getCell(3).value).toBe('Scan ID');
     expect(ws.getRow(1).font.bold).toBe(true);
     expect(ws.views[0].state).toBe('frozen');
     expect(ws.autoFilter).toBeTruthy();
     expect(ws.getRow(2).getCell(2).value).toBe('EXPORT-1');
+    expect(ws.getRow(2).getCell(3).value).toMatch(/^[A-HJ-NP-Z2-9]{10}$/);
   });
 
   it('creates, reads, updates and deletes an attendee; blocks duplicate Order IDs', async () => {
@@ -70,18 +72,23 @@ describe('attendee management', () => {
 
 describe('counter management', () => {
   it('creates counters (hash never exposed), lists, reads, updates, and rejects duplicates', async () => {
-    const body = { counterId: 'C-A', deviceId: 'D-A', loginId: 'L-A', password: 'Sup3rSecret!', assignedOperator: 'Op A', assignedEventDays: ['DAY_1'] };
+    const eventId = (await asAdmin(at).get('/api/v1/admin/events')).body.data[0].id as string;
+    const counterFields = { counterId: 'C-A', deviceId: 'D-A', loginId: 'L-A', password: 'Sup3rSecret!', assignedOperator: 'Op A' };
+    const body = { eventId, ...counterFields };
+    expect((await asAdmin(at).post('/api/v1/admin/counters').send(counterFields)).status).toBe(422);
+    expect((await asAdmin(at).post('/api/v1/admin/counters')
+      .send({ ...body, eventId: '00000000-0000-4000-8000-000000000000' })).status).toBe(404);
     const c = await asAdmin(at).post('/api/v1/admin/counters').send(body);
     expect(c.status).toBe(201);
-    expect(c.body.data).toMatchObject({ counterId: 'C-A', assignedEventDays: ['DAY_1'], isEnabled: true, liveStatus: 'INACTIVE' });
+    expect(c.body.data).toMatchObject({ counterId: 'C-A', isEnabled: true, liveStatus: 'INACTIVE' });
     expect(JSON.stringify(c.body)).not.toMatch(/passwordHash|password_hash|\$2[aby]\$|Sup3rSecret/);
     for (const field of ['counterId', 'deviceId', 'loginId'] as const) {
       const dup = await asAdmin(at).post('/api/v1/admin/counters').send({ ...body, counterId: 'C-B', deviceId: 'D-B', loginId: 'L-B', [field]: body[field] });
       expect(dup.status).toBe(409);
     }
     const id = c.body.data.id;
-    const u = await asAdmin(at).put(`/api/v1/admin/counters/${id}`).send({ deviceId: 'D-NEW', assignedOperator: 'Op Z', assignedEventDays: ['DAY_1', 'DAY_2'] });
-    expect(u.body.data).toMatchObject({ deviceId: 'D-NEW', assignedOperator: 'Op Z', assignedEventDays: ['DAY_1', 'DAY_2'] });
+    const u = await asAdmin(at).put(`/api/v1/admin/counters/${id}`).send({ deviceId: 'D-NEW', assignedOperator: 'Op Z' });
+    expect(u.body.data).toMatchObject({ deviceId: 'D-NEW', assignedOperator: 'Op Z' });
     const g = await asAdmin(at).get(`/api/v1/admin/counters/${id}`);
     expect(g.body.data.totalEntries).toBe(0);
     const l = await asAdmin(at).get('/api/v1/admin/counters');
@@ -90,6 +97,18 @@ describe('counter management', () => {
     expect((await asAdmin(at).post('/api/v1/admin/counters').send({ ...body, counterId: 'x', password: 'short' })).status).toBe(422);
     expect((await asAdmin(at).get('/api/v1/admin/counters/not-a-uuid')).status).toBe(422);
     expect((await asAdmin(at).get('/api/v1/admin/counters/00000000-0000-4000-8000-000000000000')).status).toBe(404);
+  });
+
+  it('prevents reassignment while an active counter session exists', async () => {
+    const counter = await makeCounter(1);
+    const session = await counterLogin(1);
+    expect(session.status).toBe(200);
+    const otherEvent = await asAdmin(at).post('/api/v1/admin/events')
+      .send({ eventName: 'Counter destination', eventDate: '2027-01-10', timezone: 'UTC' });
+    const reassignment = await asAdmin(at).put(`/api/v1/admin/counters/${counter.id}`)
+      .send({ eventId: otherEvent.body.data.id });
+    expect(reassignment.status).toBe(409);
+    expect(reassignment.body.error.code).toBe('COUNTER_SESSION_ACTIVE');
   });
 
   it('re-enabling a counter lets it log in again', async () => {
@@ -101,50 +120,108 @@ describe('counter management', () => {
   });
 });
 
-describe('moderator management', () => {
-  it('creates, edits, logs in as, uses, and deletes a moderator without exposing the password', async () => {
-    const created = await asAdmin(at).post('/api/v1/admin/moderators')
-      .send({ email: 'moderator1@kratu.test', password: 'Moderator#Pass1' });
+describe('role and permission management', () => {
+  it('creates roles and admin users, enforces assigned permissions dynamically, and removes users', async () => {
+    const permissions = (await asAdmin(at).get('/api/v1/admin/permissions')).body.data;
+    const grantIds = permissions
+      .filter((permission: { section: string; action: string }) =>
+        (permission.section === 'events' && permission.action === 'view')
+        || (permission.section === 'roles' && permission.action === 'manage')
+        || (permission.section === 'users' && permission.action === 'manage'))
+      .map((permission: { id: string }) => permission.id);
+    const role = await asAdmin(at).post('/api/v1/admin/roles')
+      .send({ name: 'Event operator', permissionIds: grantIds });
+    expect(role.status).toBe(201);
+    expect(role.body.data.permissions).toHaveLength(3);
+
+    const created = await asAdmin(at).post('/api/v1/admin/users')
+      .send({ email: 'operator@checkmein.test', password: 'Operator#Pass1', roleId: role.body.data.id });
     expect(created.status).toBe(201);
-    expect(created.body.data).toMatchObject({ email: 'moderator1@kratu.test', role: 'moderator' });
-    expect(JSON.stringify(created.body)).not.toMatch(/passwordHash|password_hash|Moderator#Pass1|\$2[aby]\$/);
-
-    const duplicate = await asAdmin(at).post('/api/v1/admin/moderators')
-      .send({ email: 'moderator1@kratu.test', password: 'Another#Pass1' });
-    expect(duplicate.status).toBe(409);
-
-    const id = created.body.data.id;
-    const updated = await asAdmin(at).put(`/api/v1/admin/moderators/${id}`)
-      .send({ email: 'moderator2@kratu.test', password: 'Updated#Pass1' });
-    expect(updated.body.data).toMatchObject({ id, email: 'moderator2@kratu.test', role: 'moderator' });
+    expect(created.body.data).toMatchObject({ email: 'operator@checkmein.test', role: { name: 'Event operator' } });
+    expect(JSON.stringify(created.body)).not.toMatch(/passwordHash|password_hash|\$2[aby]\$/);
+    expect((await asAdmin(at).post('/api/v1/admin/users')
+      .send({ email: 'operator@checkmein.test', password: 'Other#Pass1', roleId: role.body.data.id })).status).toBe(409);
+    expect((await asAdmin(at).get('/api/v1/admin/moderators')).status).toBe(404);
 
     const login = await api().post('/api/v1/auth/admin/login')
-      .send({ email: 'moderator2@kratu.test', password: 'Updated#Pass1' });
+      .send({ email: 'operator@checkmein.test', password: 'Operator#Pass1' });
     expect(login.status).toBe(200);
-    expect(login.body.data.admin).toMatchObject({ email: 'moderator2@kratu.test', role: 'moderator' });
-    const moderatorToken = login.body.data.token;
-    expect((await asAdmin(moderatorToken).get('/api/v1/auth/admin/me')).body.data)
-      .toMatchObject({ id, email: 'moderator2@kratu.test', role: 'moderator' });
-    expect((await asAdmin(moderatorToken).get('/api/v1/admin/moderators')).status).toBe(200);
+    const userToken = login.body.data.token;
+    expect(login.body.data.admin.role.name).toBe('Event operator');
+    expect((await asAdmin(userToken).get('/api/v1/auth/admin/me')).body.data.permissions)
+      .toContain('events:view');
+    expect((await asAdmin(userToken).get('/api/v1/admin/events')).status).toBe(200);
+    expect((await asAdmin(userToken).get('/api/v1/admin/counters')).status).toBe(403);
 
-    expect((await asAdmin(at).delete(`/api/v1/admin/moderators/${id}`)).body.data.deleted).toBe(true);
+    const counterViewId = permissions.find((permission: { section: string; action: string }) =>
+      permission.section === 'counters' && permission.action === 'view').id;
+    await asAdmin(at).put(`/api/v1/admin/roles/${role.body.data.id}`)
+      .send({ permissionIds: [...grantIds, counterViewId] });
+    expect((await asAdmin(userToken).get('/api/v1/admin/counters')).status).toBe(200);
+
+    expect((await asAdmin(at).put(`/api/v1/admin/users/${created.body.data.id}`)
+      .send({ email: 'operator2@checkmein.test' })).status).toBe(200);
+    expect((await asAdmin(at).delete(`/api/v1/admin/users/${created.body.data.id}`)).body.data.deleted).toBe(true);
     expect((await api().post('/api/v1/auth/admin/login')
-      .send({ email: 'moderator2@kratu.test', password: 'Updated#Pass1' })).status).toBe(401);
+      .send({ email: 'operator2@checkmein.test', password: 'Operator#Pass1' })).status).toBe(401);
+  });
+
+  it('prevents a role manager from granting permissions they do not have', async () => {
+    const permissions = (await asAdmin(at).get('/api/v1/admin/permissions')).body.data;
+    const rolePermission = permissions.find((permission: { section: string; action: string }) =>
+      permission.section === 'roles' && permission.action === 'manage');
+    const eventsPermission = permissions.find((permission: { section: string; action: string }) =>
+      permission.section === 'events' && permission.action === 'view');
+    const restrictedRole = await asAdmin(at).post('/api/v1/admin/roles')
+      .send({ name: 'Role manager', permissionIds: [rolePermission.id] });
+    const created = await asAdmin(at).post('/api/v1/admin/users')
+      .send({ email: 'rolemanager@checkmein.test', password: 'RoleManager#1', roleId: restrictedRole.body.data.id });
+    const login = await api().post('/api/v1/auth/admin/login')
+      .send({ email: 'rolemanager@checkmein.test', password: 'RoleManager#1' });
+    expect(login.status).toBe(200);
+    expect((await asAdmin(login.body.data.token).post('/api/v1/admin/roles')
+      .send({ name: 'Escalated role', permissionIds: [eventsPermission.id] })).status).toBe(403);
+    expect(created.status).toBe(201);
   });
 });
 
 describe('event management', () => {
-  it('views, updates and toggles the event', async () => {
-    const g = await asAdmin(at).get('/api/v1/admin/event');
-    expect(g.body.data).toMatchObject({ eventName: 'KRATU', day1Date: '2026-11-20', day2Date: '2026-11-21', timezone: 'Asia/Kolkata', status: 'INACTIVE' });
-    const u = await asAdmin(at).put('/api/v1/admin/event').send({ eventName: 'KRATU 2026' });
-    expect(u.body.data.eventName).toBe('KRATU 2026');
-    expect((await asAdmin(at).put('/api/v1/admin/event').send({ day2Date: '2026-11-19' })).body.error.code).toBe('INVALID_EVENT_DATES');
-    expect((await asAdmin(at).put('/api/v1/admin/event').send({ timezone: 'Mars/Olympus' })).status).toBe(422);
-    expect((await asAdmin(at).put('/api/v1/admin/event').send({ day1Date: '2026-02-30' })).status).toBe(422);
-    expect((await asAdmin(at).patch('/api/v1/admin/event/status').send({ status: 'ACTIVE' })).body.data.status).toBe('ACTIVE');
-    expect((await asAdmin(at).patch('/api/v1/admin/event/status').send({ status: 'INACTIVE' })).body.data.status).toBe('INACTIVE');
-    expect((await asAdmin(at).patch('/api/v1/admin/event/status').send({ status: 'MAYBE' })).status).toBe(422);
+  it('creates, lists, updates and activates one event at a time', async () => {
+    const listUrl = '/api/v1/admin/events';
+    const initial = await asAdmin(at).get(listUrl);
+    const firstId = initial.body.data[0].id;
+    expect((await asAdmin(at).get(`${listUrl}/active`)).body.data).toBeNull();
+    expect(initial.body.data[0]).toMatchObject({
+      eventName: 'Tickmein Demo Event', eventDate: '2026-11-20', timezone: 'Asia/Kolkata', status: 'INACTIVE',
+    });
+
+    const created = await asAdmin(at).post(listUrl).send({ eventName: 'Product Launch', eventDate: '2025-03-10' });
+    expect(created.status).toBe(201);
+    expect(created.body.data).toMatchObject({ eventName: 'Product Launch', eventDate: '2025-03-10', status: 'INACTIVE' });
+    const secondId = created.body.data.id;
+    expect((await asAdmin(at).get(`${listUrl}/${secondId}`)).body.data.id).toBe(secondId);
+
+    const updated = await asAdmin(at).put(`${listUrl}/${secondId}`).send({ eventName: 'Updated Launch', eventDate: '2024-01-01' });
+    expect(updated.body.data).toMatchObject({ eventName: 'Updated Launch', eventDate: '2024-01-01' });
+    expect((await asAdmin(at).put(`${listUrl}/${secondId}`).send({ timezone: 'Mars/Olympus' })).status).toBe(422);
+    expect((await asAdmin(at).put(`${listUrl}/${secondId}`).send({ eventDate: '2026-02-30' })).status).toBe(422);
+
+    expect((await asAdmin(at).patch(`${listUrl}/${firstId}/status`).send({ status: 'ACTIVE' })).body.data.status).toBe('ACTIVE');
+    expect((await asAdmin(at).patch(`${listUrl}/${secondId}/status`).send({ status: 'ACTIVE' })).body.data.status).toBe('ACTIVE');
+    const afterSwitch = (await asAdmin(at).get(listUrl)).body.data;
+    expect(afterSwitch.filter((event: { status: string }) => event.status === 'ACTIVE')).toHaveLength(1);
+    expect(afterSwitch.find((event: { id: string }) => event.id === firstId).status).toBe('INACTIVE');
+    expect((await asAdmin(at).get(`${listUrl}/active`)).body.data.id).toBe(secondId);
+
+    await Promise.all([
+      asAdmin(at).patch(`${listUrl}/${firstId}/status`).send({ status: 'ACTIVE' }),
+      asAdmin(at).patch(`${listUrl}/${secondId}/status`).send({ status: 'ACTIVE' }),
+    ]);
+    const activeEvents = (await asAdmin(at).get(listUrl)).body.data
+      .filter((event: { status: string }) => event.status === 'ACTIVE');
+    expect(activeEvents).toHaveLength(1);
+    expect((await asAdmin(at).patch(`${listUrl}/${activeEvents[0].id}/status`).send({ status: 'INACTIVE' })).body.data.status).toBe('INACTIVE');
+    expect((await asAdmin(at).patch(`${listUrl}/${secondId}/status`).send({ status: 'MAYBE' })).status).toBe(422);
   });
 });
 
@@ -167,7 +244,7 @@ describe('platform, security and structural guarantees', () => {
 
   it('sets security headers and honours the CORS allowlist', async () => {
     const root = await api().get('/');
-    expect(root.body).toMatchObject({ success: true, data: { service: 'kratu-backend', status: 'ok', health: '/api/v1/health' } });
+    expect(root.body).toMatchObject({ success: true, data: { service: 'tickmein-backend', status: 'ok', health: '/api/v1/health' } });
     const ok = await api().get('/health').set('Origin', 'http://localhost:5173');
     expect(ok.headers['access-control-allow-origin']).toBe('http://localhost:5173');
     expect(ok.headers['x-content-type-options']).toBe('nosniff');
@@ -184,12 +261,12 @@ describe('platform, security and structural guarantees', () => {
     }
   });
 
-  it('has no unique constraint on (attendee, event day) and the required tables exist; no admins/staff/operators tables', async () => {
+  it('allows at most one active event and has the required tables; no admins/staff/operators tables', async () => {
     const t = (await db.execute(sql`select table_name from information_schema.tables where table_schema='public'`)).rows.map((r) => String(r.table_name));
     for (const need of ['attendees', 'counters', 'counter_sessions', 'events', 'entries', 'checkin_attempts']) expect(t).toContain(need);
     for (const banned of ['admins', 'staff', 'operators']) expect(t).not.toContain(banned);
-    const idx = (await db.execute(sql`select indexdef from pg_indexes where tablename='entries'`)).rows.map((r) => String(r.indexdef));
-    expect(idx.some((d) => /UNIQUE/.test(d) && /attendee_id/.test(d) && /event_day/.test(d))).toBe(false);
+    const idx = (await db.execute(sql`select indexdef from pg_indexes where tablename='events'`)).rows.map((r) => String(r.indexdef));
+    expect(idx.some((d) => /UNIQUE/.test(d) && /status/.test(d) && /ACTIVE/.test(d))).toBe(true);
   });
 
   it('is Vercel-ready: api/index.ts exports the Express app and never calls listen()', async () => {

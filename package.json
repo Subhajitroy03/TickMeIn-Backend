@@ -1,8 +1,8 @@
 {
-  "name": "kratu-backend",
+  "name": "tickmein-backend",
   "version": "1.0.0",
   "private": true,
-  "description": "KRATU event check-in backend (Express + TypeScript + Neon + Drizzle, Vercel serverless)",
+  "description": "Tickmein event check-in backend (Express + TypeScript + Neon + Drizzle, Vercel serverless)",
   "main": "dist/src/app.js",
   "engines": {
     "node": ">=20"

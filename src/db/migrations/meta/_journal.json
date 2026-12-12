@@ -64,6 +64,41 @@
       "when": 1794772000000,
       "tag": "0008_remove_rate_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796800000000,
+      "tag": "0009_checkmein_event_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796800000001,
+      "tag": "0010_role_permission_access_control",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797000000000,
+      "tag": "0011_event_scoped_attendees",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797000000001,
+      "tag": "0012_attendee_api_amendments",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797000000002,
+      "tag": "0013_attendee_scan_ids",
+      "breakpoints": true
     }
   ]
 }

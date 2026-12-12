@@ -3,15 +3,15 @@ import type { NextFunction, Request, Response } from 'express';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import { db } from '../config/database';
 import { env } from '../config/env';
-import { counterSessions, counters } from '../db/schema';
-import { currentEventStatus, recordAttemptSafe, submittedOrderIdFrom } from '../modules/audit/audit.service';
+import { adminUsers, counterSessions, counters, permissions, rolePermissions } from '../db/schema';
+import { currentEventStatus, recordAttemptSafe, submittedScanIdFrom } from '../modules/audit/audit.service';
 import { expireCounterSessions, lockCounter, refreshLiveStatus } from '../modules/sessions/session.service';
 import { AppError } from '../utils/app-error';
 import { asyncHandler } from '../utils/async-handler';
 import { clock } from '../utils/clock';
 import type { AttemptStatus } from '../db/schema';
 
-export const JWT_ISSUER = 'kratu-backend';
+export const JWT_ISSUER = 'checkmein-backend';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACTIVITY_TOUCH_MS = 30_000;
 
@@ -23,7 +23,7 @@ export function authenticateToken(req: Request, _res: Response, next: NextFuncti
     const p = jwt.verify(header.slice(7).trim(), env.JWT_SECRET, {
       algorithms: ['HS256'], issuer: JWT_ISSUER, ignoreExpiration: true,
     }) as JwtPayload;
-    if ((p.role !== 'admin' && p.role !== 'moderator' && p.role !== 'counter') || typeof p.sub !== 'string' || typeof p.exp !== 'number') {
+    if ((p.role !== 'admin' && p.role !== 'counter') || typeof p.sub !== 'string' || typeof p.exp !== 'number') {
       throw new Error('malformed claims');
     }
     req.auth = {
@@ -37,22 +37,50 @@ export function authenticateToken(req: Request, _res: Response, next: NextFuncti
 }
 
 /** Role-based authorization. Admin tokens can never reach counter routes and vice versa. */
-export const authorize = (role: 'admin' | 'counter') => (req: Request, _res: Response, next: NextFunction) => {
+export const authorize = (role: 'admin' | 'counter') => asyncHandler(async (req, _res, next) => {
   if (!req.auth) throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
-  if (role === 'admin' && req.auth.role !== 'admin' && req.auth.role !== 'moderator') {
-    throw new AppError(403, 'FORBIDDEN', 'You do not have permission to perform this action');
-  }
-  if (role === 'counter' && req.auth.role !== 'counter') {
+  if (req.auth.role !== role) {
     throw new AppError(403, 'FORBIDDEN', 'You do not have permission to perform this action');
   }
   if (role === 'admin') {
     if (req.auth.expired) throw new AppError(401, 'TOKEN_EXPIRED', 'Token has expired');
-    if (req.auth.role === 'admin' && req.auth.sub.toLowerCase() !== env.ADMIN_EMAIL.toLowerCase()) {
-      throw new AppError(401, 'INVALID_TOKEN', 'Invalid or malformed token');
+    if (req.auth.sub.toLowerCase() === env.ADMIN_EMAIL.toLowerCase()) {
+      req.auth.isRootAdmin = true;
+      req.auth.permissions = ['*'];
+    } else {
+      if (!UUID_RE.test(req.auth.sub)) {
+        throw new AppError(401, 'INVALID_TOKEN', 'Invalid or malformed token');
+      }
+      const [user] = await db.select({ roleId: adminUsers.roleId })
+        .from(adminUsers).where(eq(adminUsers.id, req.auth.sub)).limit(1);
+      if (!user) {
+        throw new AppError(401, 'INVALID_TOKEN', 'Invalid or malformed token');
+      }
+      const granted = await db.select({
+        section: permissions.section,
+        action: permissions.action,
+      }).from(rolePermissions)
+        .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+        .where(eq(rolePermissions.roleId, user.roleId));
+      req.auth.roleId = user.roleId;
+      req.auth.permissions = granted.map(({ section, action }) => `${section}:${action}`);
+      req.auth.isRootAdmin = false;
     }
   }
   next();
-};
+});
+
+export const requirePermission = (section: string, action: string) =>
+  (req: Request, _res: Response, next: NextFunction) => {
+    if (!req.auth) throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+    if (req.auth.role !== 'admin') {
+      throw new AppError(403, 'FORBIDDEN', 'You do not have permission to perform this action');
+    }
+    if (!req.auth.permissions?.includes('*') && !req.auth.permissions?.includes(`${section}:${action}`)) {
+      throw new AppError(403, 'FORBIDDEN', 'You do not have permission to perform this action');
+    }
+    next();
+  };
 
 /**
  * DB-backed counter session validation, run on EVERY protected counter request.
@@ -68,9 +96,9 @@ export const requireCounterSession = (opts: { auditCheckin?: boolean } = {}) =>
       status: AttemptStatus, http: number, message: string, rows?: { counter?: typeof counters.$inferSelect; sessionId?: string },
     ): Promise<never> => {
       if (opts.auditCheckin) {
-        const ev = await currentEventStatus().catch(() => null);
+        const ev = await currentEventStatus(rows?.counter?.eventId).catch(() => null);
         await recordAttemptSafe({
-          status, submittedOrderId: submittedOrderIdFrom(req), eventId: ev?.id, eventStatus: ev?.status,
+          status, submittedScanId: submittedScanIdFrom(req.body), eventId: ev?.id, eventStatus: ev?.status,
           counterId: rows?.counter?.id, sessionId: rows?.sessionId,
           operatorName: rows?.counter?.assignedOperator, deviceId: rows?.counter?.deviceId,
           counterIdentifier: rows?.counter?.counterId, rejectionReason: message, attemptedAt: now,
@@ -93,6 +121,7 @@ export const requireCounterSession = (opts: { auditCheckin?: boolean } = {}) =>
     const { session, counter } = row;
     const ids = { counter, sessionId: session.id };
     if (!counter.isEnabled) return reject('COUNTER_DISABLED', 403, 'This counter has been disabled by the administrator', ids);
+    if (session.eventId !== counter.eventId) return reject('COUNTER_INACTIVE', 401, 'Counter session is no longer active. Please log in again', ids);
     if (session.status !== 'ACTIVE' || session.expiresAt <= now) {
       if (session.status === 'ACTIVE') {
         await db.transaction(async (tx) => {

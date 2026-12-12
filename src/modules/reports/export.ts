@@ -22,7 +22,7 @@ export function toCsv(columns: Column[], rows: Row[]): string {
 
 export async function toXlsx(columns: Column[], rows: Row[], sheetName: string): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'KRATU Check-in';
+  wb.creator = 'Tickmein';
   wb.created = new Date();
   const ws = wb.addWorksheet(sheetName.slice(0, 31));
   ws.columns = columns.map((c) => ({ header: c.header, key: c.key, width: c.width ?? Math.max(14, c.header.length + 4) }));

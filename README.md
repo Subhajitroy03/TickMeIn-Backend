@@ -1,7 +1,7 @@
-Event Check-in Backend
+Tickmein Backend
 
 Express + TypeScript + Drizzle ORM + Neon PostgreSQL, deployed as a Vercel serverless function.
-Two event days (20 and 21 Nov 2026, `Asia/Kolkata`), about 250 attendees, 20 Android check-in counters scanning Code 128 barcodes whose value is the attendee's **Order ID**.
+An independent event check-in application. Admins can manage multiple events and activate one at a time; each event has a single informational date. Check-in counters use the attendee's globally unique **Scan ID** in either barcode or QR payloads; Order IDs remain event-scoped.
 
 > A barcode identifies an attendee; it is **not** a one-time ticket. Every legitimate scan creates its own entry. There is no PRESENT/ABSENT status anywhere: attendance is derived only from entry transactions.
 
@@ -17,12 +17,12 @@ Admin dashboard  ──▶            (stateless, any instance can serve any req
 * **Modular monolith**: `src/modules/<module>/{routes,controller,service,schemas}`. Routes only wire middleware, controllers only translate HTTP, services hold all rules and all Drizzle queries.
 * **Stateless**: sessions, import previews and idempotency keys all live in PostgreSQL. There is no in-memory shared state and no background job (session expiry is evaluated lazily from `expires_at`).
 * **Authentication models**
-  * *Admin*: one account from env vars (`ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`), HS256 JWT, no table. The same login route also accepts moderator emails.
-  * *Moderator*: bcrypt credentials in `moderators`, stored with `role = moderator`, and HS256 JWTs with access to the same admin routes.
+  * *Owner*: one full-access account from env vars (`ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`), with no database account row.
+  * *Admin users*: bcrypt credentials in `admin_users`, each assigned a configurable role. Roles grant section/action permissions which are checked against PostgreSQL on each request.
   * *Counter*: bcrypt credentials in `counters`; login creates a `counter_sessions` row; the JWT carries only the session id and `jti`. **Every protected request re-validates the session in the database** (enabled, not logged out, not expired, `jti` matches). Counter identity is never read from request input.
-* **Layered guards**: `authenticateToken` (signature) → `authorize('admin'|'counter')` (role) → `requireCounterSession` (DB session). Admin tokens cannot reach counter routes and vice versa.
+* **Layered guards**: `authenticateToken` (signature) → `authorize('admin'|'counter')` (identity) → section/action permission checks (admin routes) or `requireCounterSession` (counter routes). Admin tokens cannot reach counter routes and vice versa.
 * **Validation / errors**: Zod on every input, one central error handler, uniform `{success, message, data|error}` envelope, no stack traces or SQL in responses.
-* **Time**: all business-time decisions use `src/utils/clock.ts` (server clock; tests pin it to event days). Event day is computed in the event timezone, never in UTC.
+* **Time**: all business-time decisions use `src/utils/clock.ts`. An event's date is descriptive metadata and never gates check-ins; timestamps are formatted in the event timezone.
 
 ### Check-in transaction (`src/modules/checkins/checkin.service.ts`)
 ```
@@ -30,24 +30,22 @@ replay check (same counter + idempotency key?) ──▶ return ORIGINAL result
 BEGIN
   SELECT counter  FOR SHARE ┐ re-verify enabled + session valid under lock
   SELECT session  FOR SHARE ┘
-  SELECT event    FOR SHARE   ← status read under lock, never cached
-  event INACTIVE?        → audit EVENT_INACTIVE (attendee_id NULL, NO attendee lookup)
-  today ∉ {day1, day2}?  → audit EVENT_NOT_ACTIVE_DATE
-  counter not on today?  → audit COUNTER_NOT_ASSIGNED_TO_EVENT_DAY
+  SELECT active event FOR SHARE ← status read under lock, never cached
+  no active event?       → audit EVENT_INACTIVE (attendee_id NULL, NO attendee lookup)
   attendee by order_id?  → none: audit INVALID_CODE
   INSERT entry (+ snapshots) ; INSERT attempt ACCEPTED (entry_id)
 COMMIT                                ← success is returned only after this
 ```
-**Why deactivation is safe.** Admin activation/deactivation is a plain `UPDATE events`, which needs the row's exclusive lock. Scans hold a shared lock for their whole transaction, so the UPDATE waits for in-flight scans, and any scan that starts after it re-reads the committed status. A scan therefore can never be accepted after deactivation has taken effect (verified by a test that holds an uncommitted deactivation and proves a concurrent scan blocks, then is rejected).
+**Why event switching is safe.** Activation/deactivation runs in a transaction protected by an advisory lock, while scans hold a shared lock on the active event. Switching waits for in-flight scans, and the partial unique index prevents more than one active event even if another writer bypasses the service.
 
-**Idempotency.** `UNIQUE(counter_id, idempotency_key)` on both `entries` and `checkin_attempts`. A retry returns the original entry (HTTP 200, `data.replayed = true`). Concurrent duplicates race on the unique index; the loser rolls back and returns the winner's result. Only *definitive* outcomes (ACCEPTED, INVALID_CODE, EVENT_INACTIVE, EVENT_NOT_ACTIVE_DATE, COUNTER_NOT_ASSIGNED_TO_EVENT_DAY) remember the key. Transient failures (auth, server error) never consume it, so a queued scan can be retried after re-login. A *new* scan must use a *new* key.
+**Idempotency.** `UNIQUE(counter_id, idempotency_key)` on both `entries` and `checkin_attempts`. A retry returns the original entry (HTTP 200, `data.replayed = true`). Concurrent duplicates race on the unique index; the loser rolls back and returns the winner's result. Only *definitive* outcomes (ACCEPTED, INVALID_CODE, EVENT_INACTIVE) remember the key. Transient failures (auth, server error) never consume it, so a queued scan can be retried after re-login. A *new* scan must use a *new* key.
 
 **Lock ordering.** Everything that mutates sessions locks the counter row first (same order as the check-in transaction) so logout/disable/login can never deadlock with scans.
 
 ## 2. Database relationships
 
 ```
-events (1 row: KRATU)
+events (multiple; at most one ACTIVE)
 counters 1───* counter_sessions
 attendees 1───* entries *───1 counters          entries also → events, counter_sessions
 checkin_attempts → attendees? counters? counter_sessions? events? entries?   (all nullable FKs)
@@ -56,7 +54,7 @@ import_previews  (support table for persisted import state)
 * Parent FKs use `ON DELETE CASCADE`: deleting an attendee, counter, session, or event removes dependent entries and scan attempts.
 * `entries` and `checkin_attempts` carry **snapshots** (order id, name, operator, device, counter identifier), so later edits never rewrite history.
 * **Audit update protection**: migration `0001_audit_immutability.sql` and `0003_cascade_deletes.sql` keep entries immutable and keep scan-attempt fields immutable except for the controlled admin status transitions to `NOT_PERMITTED` and back to `ACCEPTED`; deletes are allowed through cascading parent deletion.
-* No unique constraint on `(attendee_id, event_day)`: repeat entries are the point.
+* A partial unique index on active event status guarantees that no more than one event is active. Entry and attempt rows reference the event active when the scan occurred.
 * `counters.is_enabled` (admin permission) and `counters.live_status` (is there a valid session right now) are separate and never conflated.
 
 ## 3. Local development
@@ -68,7 +66,7 @@ npm install
 cp .env.example .env          # fill in values (see below)
 npm run hash-password         # prompts (hidden) -> prints ADMIN_PASSWORD_HASH='...'  paste into .env
 npm run db:migrate            # apply SQL migrations (never automatic)
-npm run db:seed               # KRATU event (INACTIVE) + 20 counters
+npm run db:seed               # 20 counters (create events from the admin UI/API)
 npm run db:seed:dev           # OPTIONAL, development only: 25 demo attendees (refuses in production)
 npm run dev                   # http://localhost:3000   (health: /api/v1/health)
 ```
@@ -100,7 +98,7 @@ Environment is validated with Zod at cold start; the process fails fast with a r
 ## 4. Tests
 
 ```bash
-# needs a throw-away Postgres DB: TEST_DATABASE_URL (default postgres://postgres:postgres@localhost:5432/kratu_test)
+# needs a throw-away Postgres DB: TEST_DATABASE_URL (default postgres://postgres:postgres@localhost:5432/checkmein_test)
 npm run typecheck
 npm test
 ```
@@ -111,18 +109,23 @@ The suite rebuilds the test schema from the real migration files and runs agains
 | Area | Endpoints |
 |---|---|
 | Health | `GET /health`, `GET /api/v1/health` |
-| Auth | `POST /auth/admin/login` (admin or moderator email and password), `GET /auth/admin/me`, `POST /auth/counter/login`, `POST /auth/counter/logout`, `GET /auth/counter/me` |
+| Auth | `POST /auth/admin/login` (owner or admin-user email and password), `GET /auth/admin/me`, `POST /auth/counter/login`, `POST /auth/counter/logout`, `GET /auth/counter/me` |
 | Counter ops | `GET /counters/me`, `POST /checkins`, `GET /checkins/attendees`, `GET /checkins/history`, `GET /checkins/last-accepted` |
-| Attendees (admin) | `GET/POST /admin/attendees`, `GET/PUT/DELETE /admin/attendees/:id`, `GET /admin/attendees/:id/activity`, `POST /admin/attendees/import/preview`, `POST /admin/attendees/import/confirm` |
-| Attendee export (admin) | `GET /admin/export/attendees` (full URL: `GET /api/v1/admin/export/attendees`) |
+| Attendees (event-scoped admin) | `GET/PUT /admin/events/:eventId/attendee-config`, `/attendee-fields/*`, `/order-ids/*`, `/attendees/*`, `GET /admin/events/:eventId/audit` (see [frontend integration guide](./api-docs/attendee-frontend-integration.md)) |
+| Attendees (legacy admin) | `GET/POST /admin/attendees`, `GET/PUT/DELETE /admin/attendees/:id`, import endpoints; responses include `Deprecation: true` |
+| Attendee export (admin) | `GET /admin/events/:eventId/attendees/export` (dynamic, event-scoped); legacy `GET /admin/export/attendees` is deprecated |
 | Counters (admin) | `GET/POST /admin/counters`, `GET/PUT /admin/counters/:id`, `PATCH /:id/status`, `POST /:id/reset-password`, `GET /:id/activity` |
-| Moderators (admin) | `GET/POST /admin/moderators`, `PUT/DELETE /admin/moderators/:id` |
-| Event (admin) | `POST/GET/PUT /admin/event`, `PATCH /admin/event/status` |
-| Reports (admin) | `GET /reports/summary` (dashboard; `?eventDay=`), `/reports/day/:day`, `/reports/entries`, `/reports/attempts`, `PATCH /reports/attempts/:id/status`, `/reports/consolidated`, `/reports/counters`, `/reports/operators`, `/reports/recent` |
+| Access control (admin) | `GET /admin/permissions`, `GET/POST /admin/roles`, `GET/PUT/DELETE /admin/roles/:id`, `GET/POST /admin/users`, `PUT/DELETE /admin/users/:id` |
+| Events (admin) | `GET/POST /admin/events`, `GET/PUT /admin/events/:id`, `GET /admin/events/active`, `PATCH /admin/events/:id/status` |
+| Reports (admin) | `GET /reports/summary`, `/reports/entries`, `/reports/attempts`, `PATCH /reports/attempts/:id/status`, `/reports/consolidated`, `/reports/counters`, `/reports/operators`, `/reports/recent` |
 
-List endpoints take `page`, `pageSize` (≤100), `sortBy`, `sortOrder`. Report endpoints accept `eventDay`, `counterId`, `operator`, `orderId`, `from`, `to` (`YYYY-MM-DD` is interpreted in the event timezone, or a full ISO timestamp), attempts also `result=ACCEPTED|REJECTED` and `status=<code>`, and `format=json|csv|xlsx` (exports ignore pagination, capped at 50 000 rows). CSV cells that could be interpreted as formulas are prefixed with `'`.
+Admin users' access is controlled by their assigned role. The owner account bypasses role permissions; see [role and permission API documentation](./api-docs/roles-permissions.md) for role setup and frontend integration.
 
-Spec §11 mapping: overall = `summary`; Day 1/2 = `day/:day`; consolidated = `consolidated`; counter-wise = `counters`; operator-wise = `operators`; attendee entry history = `entries?orderId=` or `/admin/attendees/:id/activity`; rejected attempts = `attempts?result=REJECTED`; recent = `recent`.
+For the event-scoped attendee system, see the [attendee system overview](./api-docs/attendee-system-overview.md) and [frontend integration guide](./api-docs/attendee-frontend-integration.md).
+
+List endpoints take `page`, `pageSize` (≤100), `sortBy`, `sortOrder`. Report endpoints accept `eventId`, `counterId`, `operator`, `orderId`, `from`, `to` (`YYYY-MM-DD` is interpreted in the selected event timezone, or a full ISO timestamp), attempts also `result=ACCEPTED|REJECTED` and `status=<code>`, and `format=json|csv|xlsx` (exports ignore pagination, capped at 50 000 rows). CSV cells that could be interpreted as formulas are prefixed with `'`.
+
+Reports can be scoped to an event with `eventId`; there are no Day 1/Day 2 reports. Consolidated = `consolidated`; counter-wise = `counters`; operator-wise = `operators`; attendee entry history = `entries?orderId=` or `/admin/attendees/:id/activity`; rejected attempts = `attempts?result=REJECTED`; recent = `recent`.
 
 Administrators can use `PATCH /reports/attempts/:id/status` to mark an attempt `NOT_PERMITTED` (with an optional `rejectionReason`) or restore a `NOT_PERMITTED` attempt to `ACCEPTED`. Other audit fields cannot be changed.
 
@@ -130,8 +133,8 @@ Administrators can use `PATCH /reports/attempts/:id/status` to mark an attempt `
 Success `201` (replay `200`):
 ```json
 { "success": true, "message": "Check-in successful",
-  "data": { "attendee": { "orderId": "KRATU-00125", "name": "John Doe", "company": "…", "contactNo": "…", "registrationType": "VIP", "email": "…" },
-            "entry": { "id": "…", "eventDay": "DAY_1", "counterId": "COUNTER_01", "deviceId": "DEVICE_01", "operator": "Operator 1", "scannedAt": "2026-11-20T10:30:00+05:30" },
+  "data": { "attendee": { "orderId": "EVENT-00125", "name": "Alex Doe", "company": "…", "contactNo": "…", "registrationType": "VIP", "email": "…" },
+            "entry": { "id": "…", "eventId": "…", "counterId": "COUNTER_01", "deviceId": "DEVICE_01", "operator": "Operator 1", "scannedAt": "2026-11-20T10:30:00+05:30" },
             "replayed": false } }
 ```
 
@@ -146,21 +149,19 @@ Rejections use `{ "success": false, "message": "…", "error": { "code": "<CODE>
 
 | Code | HTTP | Meaning |
 |---|---|---|
-| `INVALID_CODE` | 404 | Order ID not found (only evaluated when the event is active, on a valid day, for an assigned counter) |
+| `INVALID_CODE` | 404 | Order ID not found (only evaluated when an event is active) |
 | `EVENT_INACTIVE` | 403 | Event not activated (no attendee lookup is performed) |
-| `EVENT_NOT_ACTIVE_DATE` | 403 | Today (Asia/Kolkata) is neither Day 1 nor Day 2 |
-| `COUNTER_NOT_ASSIGNED_TO_EVENT_DAY` | 403 | Counter not assigned to today |
 | `COUNTER_DISABLED` | 403 | Admin disabled the counter |
 | `COUNTER_INACTIVE` / `UNAUTHORIZED` | 401 | Session logged out / expired / revoked, or no valid token: the app should send the operator to the login screen |
 | `SERVER_ERROR` | 500 | Transaction failed; nothing was committed, retry with the **same** idempotency key |
 | `VALIDATION_ERROR` | 422 | Bad input (no audit row: there is no identifiable scan) |
 
 ### Excel import (two steps)
-Columns (exact, case-insensitive, extra columns ignored): `Order ID | First Name | Last Name | Company | Contact No. | Registration Type | Email Id | Meal Preference`. `Order ID`, `First Name`, and `Last Name` are required; the two name columns are combined with a space and stored as `name`. The legacy `Name` column is also accepted. Meal Preference accepts `Veg` or `Non-Veg`.
+Columns (exact, case-insensitive, extra columns ignored): `Order ID | First Name | Last Name | Company | Contact No. | Registration Type | Email Id | Meal Preference`. `Order ID` is optional and is generated during confirmation when omitted. Provide either `First Name` and `Last Name` or the legacy `Name` column; the two name columns are combined with a space and stored as `name`. Meal Preference accepts `Veg` or `Non-Veg`.
 1. `POST …/import/preview` (multipart field `file`, `.xlsx`, ≤ 5 MB, ≤ 5000 rows). Nothing is inserted; the parsed result is persisted in `import_previews` and an `importId` is returned with valid rows, rows that already exist (skipped), and invalid rows with row numbers and messages. Rows duplicated inside the file are all marked invalid (the system does not guess which is right).
 2. `POST …/import/confirm` with `{ "importId": "…", "confirm": true }`. Inserts valid rows in one transaction with `ON CONFLICT DO NOTHING` (never overwrites). Repeating the call returns the stored result with `alreadyConfirmed: true`.
 
-Order IDs and phone numbers are read as text, so `000123` stays `000123`. Numeric cells formatted like `00000` are reconstructed (`125` → `00125`). If the sheet stores a bare number with the General format, the zeros were already lost in Excel and cannot be recovered: ask the client to export the Order ID column as text.
+Supplied Order IDs and phone numbers are read as text, so `000123` stays `000123`. Numeric cells formatted like `00000` are reconstructed (`125` → `00125`). If the sheet stores a bare number with the General format, the zeros were already lost in Excel and cannot be recovered: ask the client to export supplied Order IDs as text.
 
 ## 6. Neon setup (exact)
 
@@ -187,18 +188,20 @@ Order IDs and phone numbers are read as text, so `000123` stays `000123`. Numeri
 
 ## 8. Postman
 
-`postman/KRATU-Backend.postman_collection.json` (47 requests across 7 folders: every route in the app) and `postman/KRATU-Local.postman_environment.json`. Import both, select the environment, set `adminEmail`, `adminPassword`, `counterLoginId`, `counterPassword`.
-Run in order: **Auth → Admin login**, **Auth → Counter login**, **Admin / Event → Activate event**, **Counter operations → Create check-in**. Test scripts store tokens/ids automatically; *Create check-in* generates a fresh idempotency key each send and *Retry last check-in* resends the previous one to demonstrate replay. Regenerate with `npm run postman`.
+`postman/Tickmein-Backend.postman_collection.json` and `postman/Tickmein-Local.postman_environment.json`. Import both, select the environment, set `adminEmail`, `adminPassword`, `counterLoginId`, `counterPassword`.
+Run in order: **Auth → Admin login**, **Admin / Events → Create event / Activate event**, **Auth → Counter login**, **Counter operations → Create check-in**. Test scripts store tokens/ids automatically; *Create check-in* generates a fresh idempotency key each send and *Retry last check-in* resends the previous one to demonstrate replay. Regenerate with `npm run postman`.
 
-## 9. Event-day runbook
+See [api-docs/events.md](./api-docs/events.md) for the complete event-management contract.
 
-* Day before: deploy, migrate, seed, import attendees (preview → confirm), distribute counter credentials, set operator names, confirm event dates in **Admin / Event**.
-* Each day: **Activate event** when doors open; counters log in; **Deactivate** at close. Sessions last 14 h by default.
+## 9. Event operations
+
+* Before opening: deploy, migrate, seed, import attendees (preview → confirm), distribute counter credentials, and create/update the event with its descriptive date.
+* **Activate** the event when check-in should begin; **Deactivate** it when check-in should stop. Event dates do not automatically activate or deactivate events, and scans are accepted regardless of the configured date. Sessions last 14 h by default.
+* To switch events, activate the intended event; the previous active event is deactivated atomically.
 * Lost or stolen device: disable the counter (takes effect on its next request, and any scan already past that point finishes first).
 * Operator cannot log in with `409 SESSION_ALREADY_ACTIVE`: they are logged in elsewhere; log out there. Set `DUPLICATE_LOGIN_POLICY=replace` if you prefer "latest login wins".
-* Rehearsal before 20 Nov: scans are rejected `EVENT_NOT_ACTIVE_DATE`. Temporarily `PUT /admin/event` with today's date as `day1Date` (and tomorrow as `day2Date`), then set the real dates back and **review the audit data**: rehearsal entries stay in the database. Use a separate Neon branch for rehearsals if you want clean data.
 
-## 10. Verification status (spec §21)
+## 10. Verification status
 
 | Check | Status |
 |---|---|
@@ -216,10 +219,10 @@ Run in order: **Auth → Admin login**, **Auth → Counter login**, **Admin / Ev
 ## 11. Known limitations and assumptions
 
 * **Neon/Vercel not exercised live** (see above). Do a full Postman run against the deployed URL before the event.
-* **Device ID is an assigned label, not proof of physical identity.** It is recorded and snapshotted but a stolen password works from any device. Real device binding would need a pairing mechanism (out of scope per the spec). Per-counter passwords, session revocation and one-session-per-counter are the mitigations.
+* **Device ID is an assigned label, not proof of physical identity.** It is recorded and snapshotted but a stolen password works from any device. Real device binding would need a pairing mechanism. Per-counter passwords, session revocation and one-session-per-counter are the mitigations.
 * `bcryptjs` (pure-JS bcrypt, same hash format) is used instead of the native `bcrypt` package to avoid native-addon build problems on Vercel. Admin hashes from either library verify.
 * Excel parsing happens in memory: the 5 MB / 5000-row limits are the zip-bomb guard. Only the first worksheet is read.
-* Dates before/after the event are rejected `EVENT_NOT_ACTIVE_DATE` even if the event is ACTIVE; the day boundary is midnight in the event timezone.
+* Event dates are informational. Administrators control availability by activating or deactivating an event.
 * The check-in transaction performs a session read and the transaction itself per scan. With Neon and Vercel in the same region this is typically well under a second.
 * The first request after idle may include a Neon compute wake-up and a Vercel cold start. Consider disabling Neon scale-to-zero (paid) or hitting `/api/v1/health` shortly before doors open.
 * Admin password change = change `ADMIN_PASSWORD_HASH` and redeploy; existing admin tokens remain valid until they expire (≤ 8 h) or `JWT_SECRET` is rotated.

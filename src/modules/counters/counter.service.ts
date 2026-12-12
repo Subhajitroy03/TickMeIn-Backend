@@ -1,4 +1,4 @@
-import { and, count, desc, asc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, count, desc, asc, eq, gt, ilike, or, sql } from 'drizzle-orm';
 import { db } from '../../config/database';
 import { checkinAttempts, counterSessions, counters, entries, type Counter } from '../../db/schema';
 import { conflict, notFound } from '../../utils/app-error';
@@ -7,7 +7,7 @@ import { pgConstraint, isUniqueViolation } from '../../utils/db-errors';
 import { offsetOf, pageResult } from '../../utils/pagination';
 import { hashPassword } from '../../utils/passwords';
 import { attemptDto, entryDto } from '../audit/audit.dto';
-import { getEvent } from '../events/event.service';
+import { getEvent, getEventById } from '../events/event.service';
 import { endSessions, lockCounter, refreshLiveStatus, sweepExpiredSessions } from '../sessions/session.service';
 import { toCounterDto } from './counter.dto';
 
@@ -25,11 +25,12 @@ const activeSessionCount = (now: Date) =>
 const lastLoginAt = sql<Date | null>`(SELECT max(s.login_at) FROM counter_sessions s WHERE s.counter_id = ${counters.id})`;
 
 export async function createCounter(input: {
-  counterId: string; deviceId: string; loginId: string; password: string; assignedOperator: string;
-  assignedEventDays: ('DAY_1' | 'DAY_2')[]; isEnabled: boolean; allowMultipleSessions: boolean;
+  eventId: string; counterId: string; deviceId: string; loginId: string; password: string; assignedOperator: string;
+  isEnabled: boolean; allowMultipleSessions: boolean;
 }) {
   const { password, ...rest } = input;
   try {
+    await getEventById(input.eventId);
     const [row] = await db.insert(counters).values({ ...rest, passwordHash: await hashPassword(password) }).returning();
     return toCounterDto(row, { activeSessions: 0 });
   } catch (err) { return translateUnique(err); }
@@ -90,12 +91,23 @@ export async function getCounterDetails(id: string) {
 }
 
 export async function updateCounter(id: string, input: Partial<{
-  counterId: string; deviceId: string; loginId: string; assignedOperator: string;
-  assignedEventDays: ('DAY_1' | 'DAY_2')[]; allowMultipleSessions: boolean;
+  eventId: string; counterId: string; deviceId: string; loginId: string; assignedOperator: string;
+  allowMultipleSessions: boolean;
 }>) {
-  await getCounterOr404(id);
   try {
-    const [row] = await db.update(counters).set(input).where(eq(counters.id, id)).returning();
+    const row = await db.transaction(async (tx) => {
+      const current = await lockCounter(tx, id);
+      if (!current) throw notFound('Counter');
+      if (input.eventId && input.eventId !== current.eventId) {
+        await getEventById(input.eventId, tx);
+        const [active] = await tx.select({ id: counterSessions.id }).from(counterSessions)
+          .where(and(eq(counterSessions.counterId, id), eq(counterSessions.status, 'ACTIVE'), gt(counterSessions.expiresAt, clock.now())))
+          .limit(1);
+        if (active) throw conflict('Counter cannot be reassigned while an active session exists', 'COUNTER_SESSION_ACTIVE');
+      }
+      const [updated] = await tx.update(counters).set(input).where(eq(counters.id, id)).returning();
+      return updated;
+    });
     return toCounterDto(row);
   } catch (err) { return translateUnique(err); }
 }

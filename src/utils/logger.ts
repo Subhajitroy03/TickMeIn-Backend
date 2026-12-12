@@ -3,7 +3,7 @@ import { env } from '../config/env';
 
 export const logger = pino({
   level: env.LOG_LEVEL,
-  base: { service: 'kratu-backend' },
+  base: { service: 'tickmein-backend' },
   redact: {
     paths: ['req.headers.authorization', '*.password', '*.passwordHash', '*.password_hash', 'password', 'token'],
     censor: '[REDACTED]',

@@ -4,16 +4,13 @@ import { counters } from './counters';
 import { events } from './events';
 import { counterSessions } from './counter-sessions';
 import { entries } from './entries';
-import { eventDayEnum } from './enums';
 
 export const ATTEMPT_STATUSES = [
   'ACCEPTED',
   'INVALID_CODE',
   'EVENT_INACTIVE',
-  'EVENT_NOT_ACTIVE_DATE',
   'COUNTER_DISABLED',
   'COUNTER_INACTIVE',
-  'COUNTER_NOT_ASSIGNED_TO_EVENT_DAY',
   'NOT_PERMITTED',
   'UNAUTHORIZED',
   'SERVER_ERROR',
@@ -26,14 +23,14 @@ export const checkinAttempts = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     submittedOrderId: varchar('submitted_order_id', { length: 255 }),
-    attendeeId: uuid('attendee_id').references(() => attendees.id, { onDelete: 'cascade' }),
+    submittedScanId: varchar('submitted_scan_id', { length: 255 }),
+    attendeeId: uuid('attendee_id').references(() => attendees.id, { onDelete: 'restrict' }),
     eventId: uuid('event_id').references(() => events.id, { onDelete: 'cascade' }),
     counterId: uuid('counter_id').references(() => counters.id, { onDelete: 'cascade' }),
     sessionId: uuid('session_id').references(() => counterSessions.id, { onDelete: 'cascade' }),
     operatorNameSnapshot: varchar('operator_name_snapshot', { length: 150 }),
     deviceIdSnapshot: varchar('device_id_snapshot', { length: 100 }),
     counterIdentifierSnapshot: varchar('counter_identifier_snapshot', { length: 50 }),
-    eventDay: eventDayEnum('event_day'),
     eventStatusAtAttempt: varchar('event_status_at_attempt', { length: 20 }),
     status: varchar('status', { length: 50 }).notNull().$type<AttemptStatus>(),
     rejectionReason: varchar('rejection_reason', { length: 255 }),
@@ -47,6 +44,7 @@ export const checkinAttempts = pgTable(
     index('attempts_attempted_at_idx').on(t.attemptedAt),
     index('attempts_status_idx').on(t.status),
     index('attempts_order_idx').on(t.submittedOrderId),
+    index('attempts_scan_idx').on(t.submittedScanId),
     index('attempts_counter_idx').on(t.counterId, t.attemptedAt),
     index('attempts_attendee_idx').on(t.attendeeId),
   ],

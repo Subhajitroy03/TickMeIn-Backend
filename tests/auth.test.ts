@@ -1,13 +1,13 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { db } from '../src/config/database';
-import { counterSessions, counters } from '../src/db/schema';
+import { attendees, counterSessions, counters } from '../src/db/schema';
 import {
-  ADMIN, DAY1, adminToken, api, asAdmin, counterLogin, loginToken, makeAttendee, makeCounter, moveClock,
+  ADMIN, SCAN_EARLY, adminToken, api, asAdmin, counterLogin, loginToken, makeAttendee, makeCounter, moveClock,
   pinClock, resetDb, scan, seedEvent, unpinClock,
 } from './helpers';
 
-beforeEach(async () => { await resetDb(); pinClock(DAY1); await seedEvent('ACTIVE'); await makeCounter(1); await makeAttendee('KRATU-00001'); });
+beforeEach(async () => { await resetDb(); pinClock(SCAN_EARLY); await seedEvent('ACTIVE'); await makeCounter(1); await makeAttendee('EVENT-00001'); });
 afterEach(() => unpinClock());
 
 const liveStatus = async () => (await db.select().from(counters))[0].liveStatus;
@@ -61,7 +61,7 @@ describe('counter login / logout / sessions', () => {
     expect(r.status).toBe(200);
     expect(r.body.data).toMatchObject({
       tokenType: 'Bearer',
-      counter: { counterId: 'COUNTER_01', deviceId: 'DEVICE_01', assignedOperator: 'Operator 1', assignedEventDays: ['DAY_1', 'DAY_2'] },
+      counter: { counterId: 'COUNTER_01', deviceId: 'DEVICE_01', assignedOperator: 'Operator 1' },
     });
     expect(r.body.data.session.expiresAt).toBeTruthy();
     expect(r.body.data.session.expiresInSeconds).toBeGreaterThan(0);
@@ -102,7 +102,7 @@ describe('counter login / logout / sessions', () => {
   it('a logged-out session cannot perform check-ins', async () => {
     const t = await loginToken(1);
     await api().post('/api/v1/auth/counter/logout').set('Authorization', `Bearer ${t}`);
-    const r = await scan(t, 'KRATU-00001');
+    const r = await scan(t, 'EVENT-00001');
     expect(r.status).toBe(401);
     expect(r.body.error.code).toBe('COUNTER_INACTIVE');
   });
@@ -110,7 +110,7 @@ describe('counter login / logout / sessions', () => {
   it('an expired session cannot perform check-ins and live status falls back to INACTIVE', async () => {
     const t = await loginToken(1);
     moveClock('2026-11-21T01:00:00+05:30'); // TTL is 14h from 10:30 -> 00:30 next day
-    const r = await scan(t, 'KRATU-00001');
+    const r = await scan(t, 'EVENT-00001');
     expect(r.status).toBe(401);
     expect(r.body.error.code).toBe('COUNTER_INACTIVE');
     const [s] = await db.select().from(counterSessions);
@@ -137,7 +137,7 @@ describe('counter login / logout / sessions', () => {
     expect(d.body.data.sessionsRevoked).toBe(1);
     expect(d.body.data.liveStatus).toBe('INACTIVE');
     expect(d.body.data.isEnabled).toBe(false);
-    const r = await scan(t, 'KRATU-00001');
+    const r = await scan(t, 'EVENT-00001');
     expect([401, 403]).toContain(r.status);
     expect((await db.select().from(counterSessions))[0].endReason).toBe('COUNTER_DISABLED');
   });
@@ -178,8 +178,9 @@ describe('counter login / logout / sessions', () => {
   it('ignores any frontend-supplied counter identity on check-in', async () => {
     await makeCounter(2);
     const t = await loginToken(1);
+    const [attendee] = await db.select().from(attendees);
     const r = await api().post('/api/v1/checkins').set('Authorization', `Bearer ${t}`)
-      .send({ orderId: 'KRATU-00001', idempotencyKey: 'key-spoof-0001', counterId: 'COUNTER_02', deviceId: 'DEVICE_02', operator: 'Mallory' });
+      .send({ scanId: attendee.scanId, idempotencyKey: 'key-spoof-0001', counterId: 'COUNTER_02', deviceId: 'DEVICE_02', operator: 'Mallory' });
     expect(r.status).toBe(201);
     expect(r.body.data.entry).toMatchObject({ counterId: 'COUNTER_01', deviceId: 'DEVICE_01', operator: 'Operator 1' });
   });
@@ -201,7 +202,7 @@ describe('counter login / logout / sessions', () => {
     const newPassword = 'New-Counter-Password';
     const r = await asAdmin(at).post(`/api/v1/admin/counters/${c.id}/reset-password`).send({ password: newPassword });
     expect(r.body.data.passwordReset).toBe(true);
-    expect((await scan(t, 'KRATU-00001')).status).toBe(401);
+    expect((await scan(t, 'EVENT-00001')).status).toBe(401);
     expect((await counterLogin(1, newPassword)).status).toBe(200);
     expect((await db.select().from(counters))[0].passwordHash).not.toContain(newPassword);
   });

@@ -1,5 +1,6 @@
 import { pgTable, uuid, varchar, timestamp, index } from 'drizzle-orm/pg-core';
 import { counters } from './counters';
+import { events } from './events';
 import { sessionStatusEnum } from './enums';
 
 export const counterSessions = pgTable(
@@ -7,6 +8,7 @@ export const counterSessions = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     counterId: uuid('counter_id').notNull().references(() => counters.id, { onDelete: 'cascade' }),
+    eventId: uuid('event_id').notNull().references(() => events.id, { onDelete: 'restrict' }),
     /** JWT id of the issued token. Only the jti is stored, never the token itself. */
     tokenJti: varchar('token_jti', { length: 64 }).notNull().unique(),
     deviceIdSnapshot: varchar('device_id_snapshot', { length: 100 }).notNull(),

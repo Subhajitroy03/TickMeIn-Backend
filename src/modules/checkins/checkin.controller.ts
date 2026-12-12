@@ -4,9 +4,9 @@ import { checkinHistory, lastAcceptedEntry, listAttendeeOrderIds, processCheckin
 
 export const createCheckin = asyncHandler(async (req, res) => {
   const { counter, session } = req.counterCtx!;
-  const { orderId, idempotencyKey } = req.body as { orderId: string; idempotencyKey: string };
+  const { scanId, eventId, idempotencyKey } = req.body as { scanId: string; eventId?: string; idempotencyKey: string };
 
-  const out = await processCheckin({ counterUuid: counter.id, sessionId: session.id, orderId, idempotencyKey });
+  const out = await processCheckin({ counterUuid: counter.id, sessionId: session.id, scanId, eventId, idempotencyKey });
   return res.status(out.httpStatus).json(out.body);
 });
 
@@ -20,5 +20,5 @@ export const lastAccepted = asyncHandler(async (req, res) => {
 });
 export const attendeeOrderIds = asyncHandler(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  return sendSuccess(res, await listAttendeeOrderIds(), 'Attendee order IDs retrieved');
+  return sendSuccess(res, await listAttendeeOrderIds(_req.counterCtx!.counter.eventId), 'Attendee lookup list retrieved');
 });

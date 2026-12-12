@@ -27,9 +27,9 @@ app.use(express.json({ limit: '100kb' }));
 
 app.get('/', (_req, res) => res.json({
   success: true,
-  message: 'KRATU backend is running',
+  message: 'Tickmein backend is running',
   data: {
-    service: 'kratu-backend',
+    service: 'tickmein-backend',
     status: 'ok',
     health: '/api/v1/health',
   },

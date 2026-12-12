@@ -2,10 +2,13 @@ import type { Logger } from 'pino';
 import type { Counter, CounterSession } from '../db/schema';
 
 export interface AuthClaims {
-  role: 'admin' | 'moderator' | 'counter';
+  role: 'admin' | 'counter';
   sub: string;
   sid?: string;
   jti?: string;
+  roleId?: string | null;
+  permissions?: string[];
+  isRootAdmin?: boolean;
   exp: number;
   /** Signature valid but past `exp` (checked against the app clock). */
   expired: boolean;

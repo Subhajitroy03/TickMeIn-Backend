@@ -1,12 +1,12 @@
 /**
- * Generates postman/KRATU-Backend.postman_collection.json and the matching environment file.
+ * Generates the Tickmein Postman collection and matching environment file.
  *   npm run postman
  * Every route in src/routes is covered. Login requests store tokens in collection variables automatically.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
-type Auth = 'admin' | 'counter' | null;
+type Auth = 'admin' | 'adminUser' | 'counter' | null;
 interface Req {
   name: string; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; auth?: Auth; desc?: string;
   query?: [string, string, boolean?][]; // [key, value, disabled?]
@@ -31,7 +31,9 @@ function item(r: Req) {
       host: ['{{baseUrl}}'], path: parts,
       ...(r.query?.length ? { query: r.query.map(([key, value, disabled]) => ({ key, value, ...(disabled ? { disabled: true } : {}) })) } : {}),
     },
-    auth: r.auth === 'admin' ? bearer('{{adminToken}}') : r.auth === 'counter' ? bearer('{{counterToken}}') : { type: 'noauth' },
+    auth: r.auth === 'admin' ? bearer('{{adminToken}}')
+      : r.auth === 'adminUser' ? bearer('{{userAdminToken}}')
+        : r.auth === 'counter' ? bearer('{{counterToken}}') : { type: 'noauth' },
     ...(r.desc ? { description: r.desc } : {}),
   };
   if (r.body !== undefined) request.body = { mode: 'raw', raw: JSON.stringify(r.body, null, 2), options: { raw: { language: 'json' } } };
@@ -51,26 +53,31 @@ const json = 'const body = pm.response.json();';
 
 const collection = {
   info: {
-    name: 'KRATU Event Check-in Backend',
+    name: 'Tickmein Backend',
     description: [
-      'Complete API collection for the KRATU check-in backend.',
+      'Complete API collection for the Tickmein backend.',
       '',
-      'Quick start: 1) set `baseUrl` 2) run **Auth / Admin login** 3) run **Auth / Counter login** (needs a seeded counter) 4) **Admin / Event / Activate event** 5) **Counter operations / Create check-in**.',
+      'Quick start: 1) set `baseUrl` 2) run **Auth / Admin login** 3) run **Admin / Events / Create event** and **Activate event** 4) run **Auth / Counter login** 5) **Counter operations / List attendees** 6) **Create check-in**.',
       'Tokens, ids and idempotency keys are stored in collection variables by the test scripts.',
-      'Check-ins are only accepted on the configured event dates (Asia/Kolkata). To rehearse earlier, temporarily change the dates with **Admin / Event / Update event**.',
+      'The event date is informational. Check-ins are accepted whenever an event is active.',
     ].join('\n'),
     schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
   },
   variable: [
     { key: 'baseUrl', value: 'http://localhost:3000' },
-    { key: 'adminEmail', value: 'admin@kratu.test' },
+    { key: 'adminEmail', value: 'admin@checkmein.test' },
     { key: 'adminPassword', value: 'change-me' },
     { key: 'counterLoginId', value: 'COUNTER_LOGIN_01' },
     { key: 'counterPassword', value: 'paste-seeded-password' },
-    { key: 'orderId', value: 'KRATU-00001' },
+    { key: 'orderId', value: 'EVENT-00001' },
+    { key: 'scanId', value: '' },
+    { key: 'generatedOrderId', value: '' },
     { key: 'adminToken', value: '' }, { key: 'counterToken', value: '' },
-    { key: 'counterUuid', value: '' }, { key: 'attendeeId', value: '' }, { key: 'importId', value: '' },
+    { key: 'counterUuid', value: '' }, { key: 'attendeeId', value: '' }, { key: 'eventId', value: '' }, { key: 'importId', value: '' },
+    { key: 'dynamicAttendeeId', value: '' }, { key: 'dynamicImportId', value: '' }, { key: 'attendeeFieldId', value: '' },
     { key: 'idempotencyKey', value: '' }, { key: 'lastIdempotencyKey', value: '' },
+    { key: 'attendeeViewPermissionId', value: '' }, { key: 'accessRoleId', value: '' },
+    { key: 'accessUserId', value: '' }, { key: 'userAdminToken', value: '' },
   ],
   item: [
     folder('Health', 'Unauthenticated liveness checks.', [
@@ -78,7 +85,7 @@ const collection = {
       { name: 'Health (API, checks DB)', method: 'GET', path: 'api/v1/health', auth: null, test: [json, "pm.test('database is up', () => pm.expect(body.data.database).to.eql('up'));"] },
     ]),
 
-    folder('Auth', 'Admin (env-configured) and counter (DB-backed session) authentication.', [
+    folder('Auth', 'Owner/admin-user and counter (DB-backed session) authentication.', [
       { name: 'Admin login', method: 'POST', path: 'api/v1/auth/admin/login', auth: null,
         body: { email: '{{adminEmail}}', password: '{{adminPassword}}' },
         test: [json, setVar('adminToken', 'body.data.token')] },
@@ -90,34 +97,68 @@ const collection = {
       { name: 'Counter me', method: 'GET', path: 'api/v1/auth/counter/me', auth: 'counter' },
     ]),
 
-    folder('Admin / Event', 'Single KRATU event record. Starts INACTIVE; scans are rejected until activated.', [
-      { name: 'Create event', method: 'POST', path: 'api/v1/admin/event', auth: 'admin', expect: [201, 409],
-        body: { eventName: 'KRATU', day1Date: '2026-11-20', day2Date: '2026-11-21', timezone: 'Asia/Kolkata' },
-        desc: 'Creates the event when the events table is empty. New events start INACTIVE. 409 EVENT_ALREADY_EXISTS if an event already exists.' },
-      { name: 'Get event', method: 'GET', path: 'api/v1/admin/event', auth: 'admin' },
-      { name: 'Update event', method: 'PUT', path: 'api/v1/admin/event', auth: 'admin',
-        body: { eventName: 'KRATU', day1Date: '2026-11-20', day2Date: '2026-11-21', timezone: 'Asia/Kolkata' } },
-      { name: 'Deactivate event', method: 'PATCH', path: 'api/v1/admin/event/status', auth: 'admin', body: { status: 'INACTIVE' },
+    folder('Admin / Access control', 'Permission catalog, configurable roles, and role-assigned admin users.', [
+      { name: 'List permissions', method: 'GET', path: 'api/v1/admin/permissions', auth: 'admin',
+        test: [json, "const p = body.data.find((x) => x.section === 'attendees' && x.action === 'view'); pm.collectionVariables.set('attendeeViewPermissionId', p.id);"] },
+      { name: 'List roles', method: 'GET', path: 'api/v1/admin/roles', auth: 'admin' },
+      { name: 'Create role', method: 'POST', path: 'api/v1/admin/roles', auth: 'admin', expect: [201],
+        body: { name: 'Postman Test Role', description: 'Role used by the API collection', permissionIds: ['{{attendeeViewPermissionId}}'] },
+        test: [json, setVar('accessRoleId', 'body.data.id')] },
+      { name: 'Get role', method: 'GET', path: 'api/v1/admin/roles/{{accessRoleId}}', auth: 'admin' },
+      { name: 'Update role', method: 'PUT', path: 'api/v1/admin/roles/{{accessRoleId}}', auth: 'admin',
+        body: { description: 'Updated by the API collection', permissionIds: ['{{attendeeViewPermissionId}}'] } },
+      { name: 'List admin users', method: 'GET', path: 'api/v1/admin/users', auth: 'admin' },
+      { name: 'Create admin user', method: 'POST', path: 'api/v1/admin/users', auth: 'admin', expect: [201],
+        body: { email: 'postman-admin@checkmein.test', password: 'Postman#Admin1', roleId: '{{accessRoleId}}' },
+        test: [json, setVar('accessUserId', 'body.data.id')] },
+      { name: 'Admin user login', method: 'POST', path: 'api/v1/auth/admin/login', auth: null,
+        body: { email: 'postman-admin@checkmein.test', password: 'Postman#Admin1' },
+        test: [json, setVar('userAdminToken', 'body.data.token')] },
+      { name: 'Admin user me', method: 'GET', path: 'api/v1/auth/admin/me', auth: 'adminUser' },
+      { name: 'Update admin user', method: 'PUT', path: 'api/v1/admin/users/{{accessUserId}}', auth: 'admin',
+        body: { email: 'postman-admin-updated@checkmein.test' } },
+      { name: 'Delete admin user', method: 'DELETE', path: 'api/v1/admin/users/{{accessUserId}}', auth: 'admin' },
+      { name: 'Delete role', method: 'DELETE', path: 'api/v1/admin/roles/{{accessRoleId}}', auth: 'admin' },
+    ]),
+
+    folder('Admin / Events', 'Create and manage multiple events. Activating an event deactivates the currently active event.', [
+      { name: 'List events', method: 'GET', path: 'api/v1/admin/events', auth: 'admin',
+        test: [json, "if (body.data.length) " + setVar('eventId', 'body.data[0].id')] },
+      { name: 'Create event', method: 'POST', path: 'api/v1/admin/events', auth: 'admin', expect: [201],
+        body: { eventName: 'Product Launch', eventDate: '2026-11-20', timezone: 'Asia/Kolkata' },
+        test: [json, setVar('eventId', 'body.data.id')],
+        desc: 'New events start INACTIVE. eventDate is informational and does not limit check-in availability.' },
+      { name: 'Get event', method: 'GET', path: 'api/v1/admin/events/{{eventId}}', auth: 'admin' },
+      { name: 'Get active event', method: 'GET', path: 'api/v1/admin/events/active', auth: 'admin' },
+      { name: 'Update event', method: 'PUT', path: 'api/v1/admin/events/{{eventId}}', auth: 'admin',
+        body: { eventName: 'Updated Product Launch', eventDate: '2026-11-20', timezone: 'Asia/Kolkata' } },
+      { name: 'Deactivate event', method: 'PATCH', path: 'api/v1/admin/events/{{eventId}}/status', auth: 'admin', body: { status: 'INACTIVE' },
         desc: 'Takes effect atomically: no scan can be accepted after this returns.' },
-      { name: 'Activate event', method: 'PATCH', path: 'api/v1/admin/event/status', auth: 'admin', body: { status: 'ACTIVE' } },
+      { name: 'Activate event', method: 'PATCH', path: 'api/v1/admin/events/{{eventId}}/status', auth: 'admin', body: { status: 'ACTIVE' },
+        desc: 'Automatically deactivates any other active event.' },
     ]),
 
     folder('Counter operations', 'Used by the Android check-in devices. Counter identity always comes from the session token.', [
       { name: 'Counters me', method: 'GET', path: 'api/v1/counters/me', auth: 'counter' },
+      { name: 'List attendees for scanning', method: 'GET', path: 'api/v1/checkins/attendees', auth: 'counter',
+        test: [json, `const attendee = body.data.find((item) => item.orderId === pm.collectionVariables.get('orderId')); if (attendee) ${setVar('scanId', 'attendee.scanId')}`] },
       { name: 'Create check-in', method: 'POST', path: 'api/v1/checkins', auth: 'counter', expect: [201, 200],
-        desc: '201 = new entry. Rejections: 404 INVALID_CODE, 403 EVENT_INACTIVE / EVENT_NOT_ACTIVE_DATE / COUNTER_NOT_ASSIGNED_TO_EVENT_DAY / COUNTER_DISABLED, 401 COUNTER_INACTIVE / UNAUTHORIZED. A NEW idempotency key is generated for every send.',
+        desc: '201 = new entry. Rejections: 404 INVALID_CODE, 403 EVENT_INACTIVE / COUNTER_DISABLED, 401 COUNTER_INACTIVE / UNAUTHORIZED. A NEW idempotency key is generated for every send.',
         pre: [setVar('idempotencyKey', "pm.variables.replaceIn('{{$guid}}')"), setVar('lastIdempotencyKey', "pm.collectionVariables.get('idempotencyKey')")],
-        body: { orderId: '{{orderId}}', idempotencyKey: '{{idempotencyKey}}' },
+        body: { scanId: '{{scanId}}', idempotencyKey: '{{idempotencyKey}}' },
         test: [json, "pm.test('no attendance status fields', () => pm.expect(JSON.stringify(body)).to.not.match(/PRESENT|ABSENT/));"] },
       { name: 'Retry last check-in (same idempotency key)', method: 'POST', path: 'api/v1/checkins', auth: 'counter', expect: [200],
         desc: 'Re-sends the previous request with the SAME key: returns the original entry (data.replayed = true) and creates nothing new.',
-        body: { orderId: '{{orderId}}', idempotencyKey: '{{lastIdempotencyKey}}' },
+        body: { scanId: '{{scanId}}', idempotencyKey: '{{lastIdempotencyKey}}' },
         test: [json, "pm.test('replayed', () => pm.expect(body.data.replayed).to.eql(true));"] },
-      { name: 'Check-in with invalid Order ID', method: 'POST', path: 'api/v1/checkins', auth: 'counter', expect: [404, 403],
+      { name: 'Check-in with invalid Scan ID', method: 'POST', path: 'api/v1/checkins', auth: 'counter', expect: [404, 403],
         pre: [setVar('idempotencyKey', "pm.variables.replaceIn('{{$guid}}')")],
-        body: { orderId: 'DOES-NOT-EXIST', idempotencyKey: '{{idempotencyKey}}' } },
+        body: { scanId: 'DOES-NOT-EXIST', idempotencyKey: '{{idempotencyKey}}' } },
+      { name: 'Manual check-in fallback', method: 'POST', path: 'api/v1/checkins/manual', auth: 'counter', expect: [201, 404],
+        body: { eventId: '{{eventId}}', scanId: '{{scanId}}', idempotencyKey: 'manual-{{$guid}}' },
+        desc: 'Staff-assisted fallback. Uses the same Scan ID and check-in validations as normal scanning.' },
       { name: 'Check-in history (this counter)', method: 'GET', path: 'api/v1/checkins/history', auth: 'counter',
-        query: [['page', '1'], ['pageSize', '25'], ['eventDay', 'DAY_1', true], ['sortOrder', 'desc']] },
+        query: [['page', '1'], ['pageSize', '25'], ['sortOrder', 'desc']] },
       { name: 'Counter logout', method: 'POST', path: 'api/v1/auth/counter/logout', auth: 'counter',
         desc: 'Revokes the current session, sets logout_at and live_status INACTIVE (if no other valid session).' },
     ]),
@@ -127,11 +168,11 @@ const collection = {
         query: [['page', '1'], ['pageSize', '50'], ['q', '', true], ['isEnabled', 'true', true], ['liveStatus', 'ACTIVE', true], ['sortBy', 'counterId'], ['sortOrder', 'asc']],
         test: [json, "if (body.data.items.length) " + setVar('counterUuid', 'body.data.items[0].id'), "pm.test('summary present', () => pm.expect(body.data.summary).to.have.property('active'));"] },
       { name: 'Create counter', method: 'POST', path: 'api/v1/admin/counters', auth: 'admin', expect: [201, 409],
-        body: { counterId: 'COUNTER_21', deviceId: 'DEVICE_21', loginId: 'COUNTER_LOGIN_21', password: 'Str0ng-Initial-Pass', assignedOperator: 'Operator 21', assignedEventDays: ['DAY_1', 'DAY_2'], isEnabled: true, allowMultipleSessions: false },
+        body: { eventId: '{{eventId}}', counterId: 'COUNTER_21', deviceId: 'DEVICE_21', loginId: 'COUNTER_LOGIN_21', password: 'Str0ng-Initial-Pass', assignedOperator: 'Operator 21', isEnabled: true, allowMultipleSessions: false },
         test: [json, "if (body.data && body.data.id) " + setVar('counterUuid', 'body.data.id')] },
       { name: 'Get counter', method: 'GET', path: 'api/v1/admin/counters/{{counterUuid}}', auth: 'admin' },
       { name: 'Update counter', method: 'PUT', path: 'api/v1/admin/counters/{{counterUuid}}', auth: 'admin',
-        body: { deviceId: 'DEVICE_21', assignedOperator: 'New Operator Name', assignedEventDays: ['DAY_1', 'DAY_2'], allowMultipleSessions: false } },
+        body: { deviceId: 'DEVICE_21', assignedOperator: 'New Operator Name', allowMultipleSessions: false } },
       { name: 'Disable counter (revokes sessions)', method: 'PATCH', path: 'api/v1/admin/counters/{{counterUuid}}/status', auth: 'admin', body: { isEnabled: false } },
       { name: 'Enable counter', method: 'PATCH', path: 'api/v1/admin/counters/{{counterUuid}}/status', auth: 'admin', body: { isEnabled: true } },
       { name: 'Reset password', method: 'POST', path: 'api/v1/admin/counters/{{counterUuid}}/reset-password', auth: 'admin', body: { password: 'N3w-Counter-Password' },
@@ -140,12 +181,55 @@ const collection = {
         query: [['type', 'all'], ['page', '1'], ['pageSize', '25']] },
     ]),
 
-    folder('Admin / Attendees', 'Attendee management and the two-step Excel import.', [
+    folder('Admin / Event attendees', 'Event-scoped dynamic attendee configuration, Order IDs, fields, imports, export and audit history.', [
+      { name: 'Get attendee configuration', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/attendee-config', auth: 'admin' },
+      { name: 'Update attendee configuration', method: 'PUT', path: 'api/v1/admin/events/{{eventId}}/attendee-config', auth: 'admin',
+        body: { orderIdConfig: { preset: 'random_alphanumeric', method: 'random', length: 8, uppercase: true, lowercase: false, numbers: true, specialCharacters: false, specialCharacterSet: '-_', prefix: '', separator: '' }, codeFormat: 'BARCODE' } },
+      { name: 'List active attendee fields', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/attendee-fields', auth: 'admin' },
+      { name: 'Create attendee field', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/attendee-fields', auth: 'admin', expect: 201,
+        body: { fieldKey: 'postman_note', fieldName: 'Postman note', dataType: 'STRING', isRequired: false, excelAliases: ['Postman note'], displayOrder: 1 },
+        test: [json, setVar('attendeeFieldId', 'body.data.id')] },
+      { name: 'Update attendee field', method: 'PATCH', path: 'api/v1/admin/events/{{eventId}}/attendee-fields/{{attendeeFieldId}}', auth: 'admin',
+        body: { fieldName: 'Postman note updated', excelAliases: ['Postman note', 'Test note'] } },
+      { name: 'Reorder attendee fields', method: 'PUT', path: 'api/v1/admin/events/{{eventId}}/attendee-fields/order', auth: 'admin',
+        body: { fieldKeys: ['postman_note'] } },
+      { name: 'Generate reserved Order ID', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/order-ids/generate', auth: 'admin', expect: 201,
+        body: { count: 1 }, test: [json, setVar('generatedOrderId', 'body.data.orderIds[0]')] },
+      { name: 'Void reserved Order ID', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/order-ids/{{generatedOrderId}}/void', auth: 'admin' },
+      { name: 'Create dynamic attendee', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/attendees', auth: 'admin', expect: 201,
+        body: { orderId: 'EVENT-DYN-001', name: 'Dynamic Test Attendee', customValues: { postman_note: 'Created from Postman' } },
+        test: [json, setVar('dynamicAttendeeId', 'body.data.id')] },
+      { name: 'List event attendees', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/attendees', auth: 'admin',
+        query: [['page', '1'], ['pageSize', '25'], ['includeArchived', 'false'], ['sortBy', 'createdAt'], ['sortOrder', 'desc']] },
+      { name: 'Filter event attendees by dynamic fields', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/attendees', auth: 'admin',
+        query: [['fieldFilters', '{"postman_note":"Created from Postman"}'], ['sortField', 'postman_note'], ['sortOrder', 'asc']] },
+      { name: 'Get dynamic attendee', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/attendees/{{dynamicAttendeeId}}', auth: 'admin' },
+      { name: 'Update dynamic attendee', method: 'PUT', path: 'api/v1/admin/events/{{eventId}}/attendees/{{dynamicAttendeeId}}', auth: 'admin',
+        body: { customValues: { postman_note: 'Updated from Postman' } } },
+      { name: 'Dynamic attendee activity', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/attendees/{{dynamicAttendeeId}}/activity', auth: 'admin',
+        query: [['page', '1'], ['pageSize', '25']] },
+      { name: 'Import: preview event attendees', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/attendees/import/preview', auth: 'admin', file: true,
+        desc: 'XLSX/CSV preview for the selected event. Nothing is inserted until confirmation.',
+        test: [json, setVar('dynamicImportId', 'body.data.importId')] },
+      { name: 'Import: confirm event attendees', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/attendees/import/confirm', auth: 'admin',
+        body: { importId: '{{dynamicImportId}}', confirm: true } },
+      { name: 'Event attendee import history', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/attendees/import/history', auth: 'admin' },
+      { name: 'Export event attendees (dynamic fields)', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/attendees/export', auth: 'admin',
+        query: [['includeArchivedAttendees', 'false'], ['includeArchivedFields', 'false']] },
+      { name: 'Event attendee audit history', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/audit', auth: 'admin',
+        query: [['page', '1'], ['pageSize', '25']] },
+      { name: 'Archive attendee field', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/attendee-fields/{{attendeeFieldId}}/archive', auth: 'admin' },
+      { name: 'Archive dynamic attendee', method: 'DELETE', path: 'api/v1/admin/events/{{eventId}}/attendees/{{dynamicAttendeeId}}', auth: 'admin' },
+      { name: 'Restore dynamic attendee', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/attendees/{{dynamicAttendeeId}}/restore', auth: 'admin' },
+      { name: 'Restore archived attendee field', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/attendee-fields/{{attendeeFieldId}}/restore', auth: 'admin' },
+    ]),
+
+    folder('Admin / Legacy attendees (deprecated)', 'Compatibility-only static attendee routes. Responses include Deprecation: true; new clients must use Admin / Event attendees.', [
       { name: 'List attendees (search + pagination)', method: 'GET', path: 'api/v1/admin/attendees', auth: 'admin',
         query: [['page', '1'], ['pageSize', '25'], ['q', '', true], ['orderId', '', true], ['name', '', true], ['contactNo', '', true], ['registrationType', '', true], ['sortBy', 'createdAt'], ['sortOrder', 'desc']],
         test: [json, "if (body.data.items.length) " + setVar('attendeeId', 'body.data.items[0].id')] },
       { name: 'Create attendee', method: 'POST', path: 'api/v1/admin/attendees', auth: 'admin', expect: [201, 409],
-        body: { orderId: 'KRATU-90001', name: 'Test Attendee', company: 'Example Co', contactNo: '0987654321', registrationType: 'VIP', email: 'test@example.com', mealPreference: 'VEG' },
+        body: { orderId: 'EVENT-90001', name: 'Test Attendee', company: 'Example Co', contactNo: '0987654321', registrationType: 'VIP', email: 'test@example.com', mealPreference: 'VEG' },
         test: [json, "if (body.data && body.data.id) " + setVar('attendeeId', 'body.data.id')] },
       { name: 'Get attendee (details + entry stats)', method: 'GET', path: 'api/v1/admin/attendees/{{attendeeId}}', auth: 'admin' },
       { name: 'Update attendee', method: 'PUT', path: 'api/v1/admin/attendees/{{attendeeId}}', auth: 'admin', body: { company: 'Updated Co', contactNo: null } },
@@ -158,18 +242,18 @@ const collection = {
       { name: 'Import: confirm', method: 'POST', path: 'api/v1/admin/attendees/import/confirm', auth: 'admin',
         body: { importId: '{{importId}}', confirm: true },
         desc: 'Idempotent: confirming the same importId again returns the stored result (alreadyConfirmed = true) without inserting anything.' },
+      { name: 'Export attendees (legacy static export)', method: 'GET', path: 'api/v1/admin/export/attendees', auth: 'admin',
+        desc: 'Deprecated global static export. Use Admin / Event attendees / Export event attendees for an event-scoped dynamic export.' },
     ]),
 
     folder('Reports', 'All values are computed from entries and check-in attempts. Add format=csv or format=xlsx to export.', [
-      { name: 'Summary (dashboard)', method: 'GET', path: 'api/v1/reports/summary', auth: 'admin', query: [['eventDay', 'DAY_1', true]] },
-      { name: 'Day 1 report', method: 'GET', path: 'api/v1/reports/day/DAY_1', auth: 'admin' },
-      { name: 'Day 2 report', method: 'GET', path: 'api/v1/reports/day/DAY_2', auth: 'admin' },
+      { name: 'Summary (dashboard)', method: 'GET', path: 'api/v1/reports/summary', auth: 'admin', query: [['eventId', '', true]] },
       { name: 'Entries (filters)', method: 'GET', path: 'api/v1/reports/entries', auth: 'admin',
-        query: [['page', '1'], ['pageSize', '25'], ['eventDay', '', true], ['counterId', '', true], ['operator', '', true], ['orderId', '', true], ['from', '2026-11-20', true], ['to', '2026-11-21', true], ['sortBy', 'scannedAt'], ['sortOrder', 'desc'], ['format', 'json']] },
+        query: [['page', '1'], ['pageSize', '25'], ['eventId', '', true], ['counterId', '', true], ['operator', '', true], ['orderId', '', true], ['from', '2026-11-20', true], ['to', '2026-11-21', true], ['sortBy', 'scannedAt'], ['sortOrder', 'desc'], ['format', 'json']] },
       { name: 'Entries export (CSV)', method: 'GET', path: 'api/v1/reports/entries', auth: 'admin', query: [['format', 'csv']] },
       { name: 'Entries export (Excel)', method: 'GET', path: 'api/v1/reports/entries', auth: 'admin', query: [['format', 'xlsx']] },
       { name: 'Attempts (accepted + rejected)', method: 'GET', path: 'api/v1/reports/attempts', auth: 'admin',
-        query: [['page', '1'], ['pageSize', '25'], ['result', 'REJECTED', true], ['status', 'INVALID_CODE', true], ['eventDay', '', true], ['counterId', '', true], ['operator', '', true], ['orderId', '', true], ['from', '', true], ['to', '', true]] },
+        query: [['page', '1'], ['pageSize', '25'], ['result', 'REJECTED', true], ['status', 'INVALID_CODE', true], ['eventId', '', true], ['counterId', '', true], ['operator', '', true], ['orderId', '', true], ['from', '', true], ['to', '', true]] },
       { name: 'Mark attempt not permitted', method: 'PATCH', path: 'api/v1/reports/attempts/{{attemptId}}/status', auth: 'admin',
         body: { status: 'NOT_PERMITTED', rejectionReason: 'Manual review failed' } },
       { name: 'Restore attempt as accepted', method: 'PATCH', path: 'api/v1/reports/attempts/{{attemptId}}/status', auth: 'admin',
@@ -178,18 +262,18 @@ const collection = {
       { name: 'Attempts export (Excel)', method: 'GET', path: 'api/v1/reports/attempts', auth: 'admin', query: [['format', 'xlsx']] },
       { name: 'Consolidated per-attendee report', method: 'GET', path: 'api/v1/reports/consolidated', auth: 'admin', query: [['sortBy', 'orderId'], ['sortOrder', 'asc'], ['format', 'json']] },
       { name: 'Consolidated export (CSV)', method: 'GET', path: 'api/v1/reports/consolidated', auth: 'admin', query: [['format', 'csv']] },
-      { name: 'Counter-wise report', method: 'GET', path: 'api/v1/reports/counters', auth: 'admin', query: [['eventDay', '', true], ['format', 'json']] },
-      { name: 'Operator-wise report', method: 'GET', path: 'api/v1/reports/operators', auth: 'admin', query: [['eventDay', '', true], ['format', 'json']] },
+      { name: 'Counter-wise report', method: 'GET', path: 'api/v1/reports/counters', auth: 'admin', query: [['eventId', '', true], ['format', 'json']] },
+      { name: 'Operator-wise report', method: 'GET', path: 'api/v1/reports/operators', auth: 'admin', query: [['eventId', '', true], ['format', 'json']] },
       { name: 'Recent activity', method: 'GET', path: 'api/v1/reports/recent', auth: 'admin', query: [['limit', '25']] },
     ]),
   ],
 };
 
 const environment = {
-  id: 'kratu-local', name: 'KRATU Local', _postman_variable_scope: 'environment',
+  id: 'tickmein-local', name: 'Tickmein Local', _postman_variable_scope: 'environment',
   values: [
     { key: 'baseUrl', value: 'http://localhost:3000', type: 'default', enabled: true },
-    { key: 'adminEmail', value: 'admin@kratu.test', type: 'default', enabled: true },
+    { key: 'adminEmail', value: 'admin@checkmein.test', type: 'default', enabled: true },
     { key: 'adminPassword', value: '', type: 'secret', enabled: true },
     { key: 'counterLoginId', value: 'COUNTER_LOGIN_01', type: 'default', enabled: true },
     { key: 'counterPassword', value: '', type: 'secret', enabled: true },
@@ -198,7 +282,7 @@ const environment = {
 
 const dir = path.resolve(__dirname, '../postman');
 fs.mkdirSync(dir, { recursive: true });
-fs.writeFileSync(path.join(dir, 'KRATU-Backend.postman_collection.json'), JSON.stringify(collection, null, 2) + '\n');
-fs.writeFileSync(path.join(dir, 'KRATU-Local.postman_environment.json'), JSON.stringify(environment, null, 2) + '\n');
+fs.writeFileSync(path.join(dir, 'Tickmein-Backend.postman_collection.json'), JSON.stringify(collection, null, 2) + '\n');
+fs.writeFileSync(path.join(dir, 'Tickmein-Local.postman_environment.json'), JSON.stringify(environment, null, 2) + '\n');
 const count = collection.item.reduce((n, f) => n + f.item.length, 0);
 console.log(`Wrote Postman collection (${collection.item.length} folders, ${count} requests) and environment to ${dir}`);

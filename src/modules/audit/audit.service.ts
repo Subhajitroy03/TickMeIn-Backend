@@ -1,13 +1,13 @@
-import { asc, eq } from 'drizzle-orm';
-import type { Request } from 'express';
+import { desc, eq, sql } from 'drizzle-orm';
 import { db, type DbOrTx } from '../../config/database';
-import { checkinAttempts, events, type AttemptStatus, type EventDay } from '../../db/schema';
+import { checkinAttempts, events, type AttemptStatus } from '../../db/schema';
 import { clock } from '../../utils/clock';
 import { logger } from '../../utils/logger';
 
 export interface AttemptInput {
   status: AttemptStatus;
   submittedOrderId?: string | null;
+  submittedScanId?: string | null;
   attendeeId?: string | null;
   eventId?: string | null;
   counterId?: string | null;
@@ -15,7 +15,6 @@ export interface AttemptInput {
   operatorName?: string | null;
   deviceId?: string | null;
   counterIdentifier?: string | null;
-  eventDay?: EventDay | null;
   eventStatus?: string | null;
   rejectionReason?: string | null;
   /** Only stored for definitive business outcomes (see checkin.service). */
@@ -30,6 +29,7 @@ export async function recordAttempt(dbOrTx: DbOrTx, a: AttemptInput) {
     .values({
       status: a.status,
       submittedOrderId: a.submittedOrderId?.slice(0, 255) ?? null,
+      submittedScanId: a.submittedScanId?.slice(0, 255) ?? null,
       attendeeId: a.attendeeId ?? null,
       eventId: a.eventId ?? null,
       counterId: a.counterId ?? null,
@@ -37,7 +37,6 @@ export async function recordAttempt(dbOrTx: DbOrTx, a: AttemptInput) {
       operatorNameSnapshot: a.operatorName ?? null,
       deviceIdSnapshot: a.deviceId ?? null,
       counterIdentifierSnapshot: a.counterIdentifier ?? null,
-      eventDay: a.eventDay ?? null,
       eventStatusAtAttempt: a.eventStatus ?? null,
       rejectionReason: a.status === 'ACCEPTED' ? null : (a.rejectionReason ?? a.status),
       idempotencyKey: a.idempotencyKey ?? null,
@@ -58,13 +57,15 @@ export async function recordAttemptSafe(a: AttemptInput) {
   }
 }
 
-export async function currentEventStatus(): Promise<{ id: string; status: string } | null> {
-  const [e] = await db.select({ id: events.id, status: events.status }).from(events).orderBy(asc(events.createdAt)).limit(1);
+export async function currentEventStatus(eventId?: string): Promise<{ id: string; status: string } | null> {
+  const [e] = await db.select({ id: events.id, status: events.status }).from(events)
+    .where(eventId ? eq(events.id, eventId) : undefined)
+    .orderBy(sql`CASE WHEN ${events.status} = 'ACTIVE' THEN 0 ELSE 1 END`, desc(events.createdAt)).limit(1);
   return e ?? null;
 }
 
-export function submittedOrderIdFrom(req: Request): string | null {
-  const v = (req.body as { orderId?: unknown } | undefined)?.orderId;
+export function submittedScanIdFrom(body: unknown): string | null {
+  const v = (body as { scanId?: unknown } | undefined)?.scanId;
   return typeof v === 'string' ? v.trim().slice(0, 255) : null;
 }
 

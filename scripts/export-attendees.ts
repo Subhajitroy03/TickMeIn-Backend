@@ -23,6 +23,7 @@ async function main() {
     .select({
       id: attendees.id,
       orderId: attendees.orderId,
+      scanId: attendees.scanId,
       name: attendees.name,
       company: attendees.company,
       contactNo: attendees.contactNo,
@@ -32,8 +33,6 @@ async function main() {
       createdAt: attendees.createdAt,
       updatedAt: attendees.updatedAt,
       totalEntries: sql<number>`count(${entries.id})::int`,
-      day1Entries: sql<number>`count(${entries.id}) filter (where ${entries.eventDay} = 'DAY_1')::int`,
-      day2Entries: sql<number>`count(${entries.id}) filter (where ${entries.eventDay} = 'DAY_2')::int`,
       firstEntryAt: sql<Date | null>`min(${entries.scannedAt})`,
       lastEntryAt: sql<Date | null>`max(${entries.scannedAt})`,
     })
@@ -45,13 +44,14 @@ async function main() {
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
 
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'KRATU Check-in';
+  workbook.creator = 'Tickmein';
   workbook.created = new Date();
 
   const sheet = workbook.addWorksheet('Attendees');
   sheet.columns = [
     { header: 'Attendee ID', key: 'id', width: 38 },
     { header: 'Order ID', key: 'orderId', width: 18 },
+    { header: 'Scan ID', key: 'scanId', width: 14 },
     { header: 'Name', key: 'name', width: 28 },
     { header: 'Company', key: 'company', width: 24 },
     { header: 'Contact No.', key: 'contactNo', width: 18 },
@@ -60,8 +60,6 @@ async function main() {
     { header: 'Meal Preference', key: 'mealPreference', width: 18 },
     { header: 'Created At', key: 'createdAt', width: 24 },
     { header: 'Updated At', key: 'updatedAt', width: 24 },
-    { header: 'Day 1 Entries', key: 'day1Entries', width: 16 },
-    { header: 'Day 2 Entries', key: 'day2Entries', width: 16 },
     { header: 'Total Entries', key: 'totalEntries', width: 16 },
     { header: 'First Entry', key: 'firstEntryAt', width: 24 },
     { header: 'Last Entry', key: 'lastEntryAt', width: 24 },
@@ -81,7 +79,7 @@ async function main() {
 
   sheet.autoFilter = {
     from: 'A1',
-    to: `O${Math.max(1, rows.length + 1)}`,
+    to: `N${Math.max(1, rows.length + 1)}`,
   };
 
   await workbook.xlsx.writeFile(outputPath);

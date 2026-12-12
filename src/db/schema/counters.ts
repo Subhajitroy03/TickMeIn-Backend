@@ -1,9 +1,10 @@
 import { pgTable, uuid, varchar, boolean, timestamp } from 'drizzle-orm/pg-core';
-import { sql } from 'drizzle-orm';
-import { eventDayEnum, liveStatusEnum } from './enums';
+import { liveStatusEnum } from './enums';
+import { events } from './events';
 
 export const counters = pgTable('counters', {
   id: uuid('id').primaryKey().defaultRandom(),
+  eventId: uuid('event_id').notNull().references(() => events.id, { onDelete: 'restrict' }),
   counterId: varchar('counter_id', { length: 50 }).notNull().unique(),
   deviceId: varchar('device_id', { length: 100 }).notNull().unique(),
   loginId: varchar('login_id', { length: 100 }).notNull().unique(),
@@ -13,10 +14,6 @@ export const counters = pgTable('counters', {
   isEnabled: boolean('is_enabled').notNull().default(true),
   /** Derived from the existence of a valid session; maintained by the session service. */
   liveStatus: liveStatusEnum('live_status').notNull().default('INACTIVE'),
-  assignedEventDays: eventDayEnum('assigned_event_days')
-    .array()
-    .notNull()
-    .default(sql`ARRAY['DAY_1','DAY_2']::event_day[]`),
   /** One active session per counter unless the admin explicitly permits more. */
   allowMultipleSessions: boolean('allow_multiple_sessions').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

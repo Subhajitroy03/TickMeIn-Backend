@@ -3,4 +3,4 @@ import { app } from './app';
 import { env } from './config/env';
 import { logger } from './utils/logger';
 
-app.listen(env.PORT, () => logger.info(`KRATU backend listening on http://localhost:${env.PORT}`));
+app.listen(env.PORT, () => logger.info(`Tickmein backend listening on http://localhost:${env.PORT}`));

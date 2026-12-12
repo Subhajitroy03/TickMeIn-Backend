@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
- * KRATU backend - WORST-CASE LOAD / CONSISTENCY TEST      (Node.js >= 18, zero dependencies)
+ * Tickmein backend - WORST-CASE LOAD / CONSISTENCY TEST      (Node.js >= 18, zero dependencies)
  *
  * Simulates the door-opening rush: ~250 attendees, 20 counters, everyone scanned, then hammered harder than
  * any real event would, while admins poll the dashboard. After the load it AUDITS the database through the
  * admin API and proves no scan was lost, duplicated or accepted after the event was deactivated.
  *
  * !!  THIS TEST WRITES DATA (attendees, counters, entries, audit rows) and TEMPORARILY CHANGES THE EVENT
- * !!  CONFIG (dates/status, restored at the end). Run it against a STAGING DATABASE / NEON BRANCH, never
+ * !!  CONFIG (event status, restored at the end). Run it against a STAGING DATABASE / NEON BRANCH, never
  * !!  against the real event data. Non-localhost targets require --confirm.
  *
  * USAGE
- *   node kratu-load-test.mjs --base-url https://your-app.vercel.app \
+ *   node tickmein-load-test.mjs --base-url https://your-app.vercel.app \
  *        --admin-email admin@example.com --admin-password '...' --confirm
  *   (or env vars BASE_URL, ADMIN_EMAIL, ADMIN_PASSWORD)
  *
@@ -26,7 +26,7 @@
  *   --p95-ms 2000          FAIL if scan p95 latency exceeds this (judged on phases A, D, E; B and C are overload: reported, not gated)
  *   --allow-errors 0       tolerated unexpected responses (5xx / timeouts / network errors)
  *   --timeout-ms 30000     per-request timeout
- *   --no-manage-event      do NOT touch event dates/status (event must already be ACTIVE on a valid day)
+ *   --no-manage-event      do NOT change event status (an event must already be ACTIVE)
  *   --skip-deactivation    skip phase E
  *   --cleanup              delete test attendees at the end and disable test counters
  *   --confirm              required for non-localhost targets
@@ -143,7 +143,7 @@ async function pool(items, concurrency, fn) {
 
 // ------------------------------------------------------------------ run state
 const S = {
-  adminToken: null, origEvent: null, counters: [], attendees: [], variant: 'name', hasLastAccepted: true,
+  adminToken: null, origEvent: null, origActiveEventId: null, counters: [], attendees: [], variant: 'name', hasLastAccepted: true,
   created201: 0, perAttendee: new Map(), obsInvalid: 0, obsInactive: 0,
   idemFailures: [], deactViolations: [], deactInfo: null, baseline: null,
 };
@@ -153,8 +153,8 @@ const admin = (method, path, body, opts = {}) => http(method, path, { token: S.a
 const P = '/api/v1';
 
 /** One scan. Accounts every 201 as one real entry for that attendee. */
-async function scan(counter, orderId, { key = randomUUID(), expect = [201], label = 'POST /checkins' } = {}) {
-  const r = await http('POST', `${P}/checkins`, { token: counter.token, body: { orderId, idempotencyKey: key }, label, expect });
+async function scan(counter, scanId, { orderId = scanId, key = randomUUID(), expect = [201], label = 'POST /checkins' } = {}) {
+  const r = await http('POST', `${P}/checkins`, { token: counter.token, body: { scanId, idempotencyKey: key }, label, expect });
   r.orderId = orderId; r.key = key;
   if (r.status === 201) { S.created201++; S.perAttendee.set(orderId, (S.perAttendee.get(orderId) ?? 0) + 1); }
   else if (r.status === 404 && r.code === 'INVALID_CODE') S.obsInvalid++;
@@ -163,29 +163,19 @@ async function scan(counter, orderId, { key = randomUUID(), expect = [201], labe
 }
 
 // ------------------------------------------------------------------ setup
-function todayIn(tz, plusDays = 0) {
-  const d = new Date(Date.now() + plusDays * 86400000);
-  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
-}
-
 async function setup() {
   startPhase('setup');
   const login = await http('POST', `${P}/auth/admin/login`, { body: { email: CFG.adminEmail, password: CFG.adminPassword }, label: 'POST /auth/admin/login' });
   if (!login.ok) throw new Error(`Admin login failed: ${login.status} ${login.code} ${login.json?.message ?? ''}`);
   S.adminToken = login.json.data.token;
 
-  const ev = await admin('GET', `${P}/admin/event`);
-  if (!ev.ok) throw new Error('Cannot read event');
-  S.origEvent = ev.json.data;
-  const tz = S.origEvent.timezone, today = todayIn(tz);
-  log(`Event "${S.origEvent.eventName}" ${S.origEvent.day1Date}..${S.origEvent.day2Date} ${tz}, status ${S.origEvent.status}; today there = ${today}`);
+  const ev = await admin('GET', `${P}/admin/events`);
+  if (!ev.ok || !Array.isArray(ev.json.data) || ev.json.data.length === 0) throw new Error('No events exist; create an event before running this test');
+  S.origActiveEventId = ev.json.data.find((event) => event.status === 'ACTIVE')?.id ?? null;
+  S.origEvent = ev.json.data.find((event) => event.id === S.origActiveEventId) ?? ev.json.data[0];
+  log(`Event "${S.origEvent.eventName}" (${S.origEvent.eventDate}), status ${S.origEvent.status}`);
   if (CFG.manageEvent) {
-    if (today !== S.origEvent.day1Date && today !== S.origEvent.day2Date) {
-      const r = await admin('PUT', `${P}/admin/event`, { day1Date: today, day2Date: todayIn(tz, 1) });
-      if (!r.ok) throw new Error(`Cannot move event dates: ${r.status} ${r.code}`);
-      log(`Temporarily set event dates to ${today} / ${todayIn(tz, 1)} (restored at the end)`);
-    }
-    const a = await admin('PATCH', `${P}/admin/event/status`, { status: 'ACTIVE' });
+    const a = await admin('PATCH', `${P}/admin/events/${S.origEvent.id}/status`, { status: 'ACTIVE' });
     if (!a.ok) throw new Error('Cannot activate event');
   } else if (S.origEvent.status !== 'ACTIVE') throw new Error('Event is not ACTIVE and --no-manage-event was given');
 
@@ -193,8 +183,8 @@ async function setup() {
   await pool(Array.from({ length: CFG.counters }, (_, i) => i + 1), 5, async (n) => {
     const p = String(n).padStart(2, '0');
     const c = { n, counterId: `LT_COUNTER_${p}`, loginId: `LT_LOGIN_${p}`, deviceId: `LT_DEVICE_${p}`, id: null, token: null };
-    const body = { counterId: c.counterId, deviceId: c.deviceId, loginId: c.loginId, password: COUNTER_PASSWORD,
-      assignedOperator: `LoadTest Operator ${n}`, assignedEventDays: ['DAY_1', 'DAY_2'], isEnabled: true };
+    const body = { eventId: S.origEvent.id, counterId: c.counterId, deviceId: c.deviceId, loginId: c.loginId, password: COUNTER_PASSWORD,
+      assignedOperator: `LoadTest Operator ${n}`, isEnabled: true };
     const r = await admin('POST', `${P}/admin/counters`, body, { expect: [201, 409], label: 'POST /admin/counters' });
     if (r.status === 201) c.id = r.json.data.id;
     else {
@@ -253,7 +243,7 @@ async function phaseA() {
   const shuffled = [...S.attendees].sort(() => Math.random() - 0.5);
   await Promise.all(S.counters.map(async (c, k) => {
     for (const a of shuffled.filter((_, i) => i % S.counters.length === k)) {
-      await scan(c, a.orderId, { expect: [201] });
+      await scan(c, a.scanId, { orderId: a.orderId, expect: [201] });
       if (CFG.thinkMs) await sleep(CFG.thinkMs);
     }
   }));
@@ -262,7 +252,7 @@ async function phaseA() {
 async function phaseB() {
   startPhase(`B: thundering herd - ${CFG.herd} scans released simultaneously`);
   await Promise.all(Array.from({ length: CFG.herd }, (_, i) =>
-    scan(pick(S.counters), S.attendees[i % S.attendees.length].orderId, { expect: [201] })));
+    scan(pick(S.counters), S.attendees[i % S.attendees.length].scanId, { orderId: S.attendees[i % S.attendees.length].orderId, expect: [201] })));
 }
 
 async function phaseC() {
@@ -271,7 +261,7 @@ async function phaseC() {
   await Promise.all(S.attendees.slice(0, n).map(async (a) => {
     const c = pick(S.counters), key = randomUUID();
     const rs = await Promise.all(Array.from({ length: 5 }, () => http('POST', `${P}/checkins`, {
-      token: c.token, body: { orderId: a.orderId, idempotencyKey: key }, expect: [200, 201], label: 'POST /checkins (same key x5)' })));
+      token: c.token, body: { scanId: a.scanId, idempotencyKey: key }, expect: [200, 201], label: 'POST /checkins (same key x5)' })));
     const created = rs.filter((r) => r.status === 201).length;
     const entryIds = new Set(rs.filter((r) => r.ok).map((r) => r.json?.data?.entry?.id));
     if (created) { S.created201 += created; S.perAttendee.set(a.orderId, (S.perAttendee.get(a.orderId) ?? 0) + created); }
@@ -301,13 +291,13 @@ async function phaseD() {
   });
   await pool(actions, CFG.mixedConcurrency, async (type) => {
     const c = pick(S.counters), a = pick(S.attendees);
-    if (type === 'valid') await scan(c, a.orderId, { expect: [201] });
+    if (type === 'valid') await scan(c, a.scanId, { orderId: a.orderId, expect: [201] });
     else if (type === 'invalid') await scan(c, `NOPE-${randomUUID().slice(0, 8)}`, { expect: [404] });
-    else if (type === 'double') await Promise.all([scan(c, a.orderId, { expect: [201] }), scan(c, a.orderId, { expect: [201] })]); // scanner double-fire: 2 legit entries
+    else if (type === 'double') await Promise.all([scan(c, a.scanId, { orderId: a.orderId, expect: [201] }), scan(c, a.scanId, { orderId: a.orderId, expect: [201] })]); // scanner double-fire: 2 legit entries
     else if (type === 'retry') {
-      const first = await scan(c, a.orderId, { expect: [201] });
+      const first = await scan(c, a.scanId, { orderId: a.orderId, expect: [201] });
       const again = await Promise.all([1, 2].map(() => http('POST', `${P}/checkins`, { token: c.token,
-        body: { orderId: a.orderId, idempotencyKey: first.key }, expect: [200], label: 'POST /checkins (replay)' })));
+        body: { scanId: a.scanId, idempotencyKey: first.key }, expect: [200], label: 'POST /checkins (replay)' })));
       if (!again.every((r) => r.ok && r.json?.data?.entry?.id === first.json?.data?.entry?.id)) S.idemFailures.push({ orderId: a.orderId, phase: 'D', statuses: again.map((r) => r.status) });
     } else {
       await http('GET', `${P}/checkins/history?pageSize=25`, { token: c.token, label: 'COUNTER GET /checkins/history' });
@@ -322,10 +312,10 @@ async function phaseE() {
   let stop = false;
   const scans = [];
   const workers = S.counters.map(async () => {
-    while (!stop) scans.push(await scan(pick(S.counters), pick(S.attendees).orderId, { expect: [201, 403] }));
+    while (!stop) { const attendee = pick(S.attendees); scans.push(await scan(pick(S.counters), attendee.scanId, { orderId: attendee.orderId, expect: [201, 403] })); }
   });
   await sleep(2000);
-  const d = await admin('PATCH', `${P}/admin/event/status`, { status: 'INACTIVE' }, { label: 'ADMIN PATCH /admin/event/status (deactivate)' });
+  const d = await admin('PATCH', `${P}/admin/events/${S.origEvent.id}/status`, { status: 'INACTIVE' }, { label: 'ADMIN PATCH /admin/events/:id/status (deactivate)' });
   if (!d.ok) throw new Error('Deactivation request failed');
   await sleep(2000);
   stop = true; await Promise.all(workers);
@@ -336,9 +326,9 @@ async function phaseE() {
     inFlightAcceptedWhileDeactivating: scans.filter((s) => s.status === 201 && s.startedAt <= d.endedAt && s.endedAt > d.endedAt).length,
     rejectedInactive: scans.filter((s) => s.code === 'EVENT_INACTIVE').length,
   };
-  const re = await admin('PATCH', `${P}/admin/event/status`, { status: 'ACTIVE' });
+  const re = await admin('PATCH', `${P}/admin/events/${S.origEvent.id}/status`, { status: 'ACTIVE' });
   if (!re.ok) throw new Error('Re-activation failed');
-  const after = await scan(S.counters[0], S.attendees[0].orderId, { expect: [201] });
+  const after = await scan(S.counters[0], S.attendees[0].scanId, { orderId: S.attendees[0].orderId, expect: [201] });
   S.reactivationWorks = after.status === 201;
 }
 
@@ -391,9 +381,13 @@ async function restoreAndCleanup() {
       await Promise.all(S.counters.map((c) => admin('PATCH', `${P}/admin/counters/${c.id}/status`, { isEnabled: false }, { label: 'PATCH /admin/counters/:id/status' })));
     }
     if (CFG.manageEvent && S.origEvent && S.adminToken) {
-      await admin('PUT', `${P}/admin/event`, { day1Date: S.origEvent.day1Date, day2Date: S.origEvent.day2Date });
-      await admin('PATCH', `${P}/admin/event/status`, { status: S.origEvent.status });
-      log(`Event restored: ${S.origEvent.day1Date}..${S.origEvent.day2Date}, ${S.origEvent.status}`);
+      if (S.origActiveEventId) {
+        await admin('PATCH', `${P}/admin/events/${S.origActiveEventId}/status`, { status: 'ACTIVE' });
+        log(`Previously active event restored: ${S.origActiveEventId}`);
+      } else {
+        await admin('PATCH', `${P}/admin/events/${S.origEvent.id}/status`, { status: 'INACTIVE' });
+        log('No event was active before the load test; event deactivated again.');
+      }
     }
   } catch (e) { console.error('Cleanup problem:', e.message); }
   endPhase();
@@ -433,7 +427,7 @@ function report() {
 
 // ------------------------------------------------------------------ main
 (async () => {
-  log(`KRATU load test  run=${RUN_ID}  target=${CFG.baseUrl}`);
+  log(`Tickmein load test  run=${RUN_ID}  target=${CFG.baseUrl}`);
   log(`attendees=${CFG.attendees} counters=${CFG.counters} herd=${CFG.herd} mixed=${CFG.mixed}@${CFG.mixedConcurrency} pollers=${CFG.pollers} think=${CFG.thinkMs}ms`);
   let fatal = null;
   try {

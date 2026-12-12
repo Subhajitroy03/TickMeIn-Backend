@@ -1,24 +1,20 @@
 /**
- * Production-safe seed: the KRATU event (INACTIVE) and 20 counters with random initial passwords.
- * Idempotent: existing event / counters are left untouched. NO attendees are created.
+ * Production-safe seed: 20 counters with random initial passwords.
+ * Idempotent: existing counters are left untouched. Events and attendees are created by administrators.
  * Plaintext passwords are written ONCE to a local, git-ignored CSV (mode 0600) and never to the DB or logs.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { closeDb, db } from '../config/database';
-import { counters, events } from './schema';
+import { counters } from './schema';
 import { generatePassword, hashPassword } from '../utils/passwords';
+import { getEvent } from '../modules/events/event.service';
 
 const COUNT = 20;
 const pad = (n: number) => String(n).padStart(2, '0');
 
 async function main() {
-  const existingEvent = await db.select({ id: events.id }).from(events).limit(1);
-  if (existingEvent.length === 0) {
-    await db.insert(events).values({ eventName: 'KRATU', day1Date: '2026-11-20', day2Date: '2026-11-21', timezone: 'Asia/Kolkata', status: 'INACTIVE' });
-    console.log('Seeded event KRATU (INACTIVE).');
-  } else console.log('Event already exists; skipped.');
-
+  const event = await getEvent();
   const existing = new Set((await db.select({ c: counters.counterId }).from(counters)).map((r) => r.c));
   const creds: string[] = ['counter_id,device_id,login_id,password,assigned_operator'];
   let created = 0;
@@ -26,8 +22,8 @@ async function main() {
     const counterId = `COUNTER_${pad(i)}`;
     if (existing.has(counterId)) continue;
     const password = generatePassword(16);
-    const row = { counterId, deviceId: `DEVICE_${pad(i)}`, loginId: `COUNTER_LOGIN_${pad(i)}`, assignedOperator: `Operator ${i}` };
-    await db.insert(counters).values({ ...row, passwordHash: await hashPassword(password), assignedEventDays: ['DAY_1', 'DAY_2'], isEnabled: true, liveStatus: 'INACTIVE' });
+    const row = { eventId: event.id, counterId, deviceId: `DEVICE_${pad(i)}`, loginId: `COUNTER_LOGIN_${pad(i)}`, assignedOperator: `Operator ${i}` };
+    await db.insert(counters).values({ ...row, passwordHash: await hashPassword(password), isEnabled: true, liveStatus: 'INACTIVE' });
     creds.push([row.counterId, row.deviceId, row.loginId, password, row.assignedOperator].join(','));
     created++;
   }

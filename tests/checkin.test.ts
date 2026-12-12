@@ -2,40 +2,43 @@ import { Pool } from 'pg';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { db } from '../src/config/database';
-import { checkinAttempts, counters, entries, events } from '../src/db/schema';
+import { attendees, checkinAttempts, counters, entries, events } from '../src/db/schema';
 import {
-  AFTER_EVENT, BEFORE_EVENT, DAY1, DAY2, activeDay1Fixture, adminToken, api, asAdmin, loginToken, makeAttendee,
+  AFTER_EVENT, BEFORE_EVENT, activeDay1Fixture, adminToken, api, asAdmin, loginToken, makeAttendee,
   makeCounter, moveClock, scan, setEvent, unpinClock,
 } from './helpers';
 
 let token: string;
-beforeEach(async () => { ({ token } = await activeDay1Fixture()); });
+let fixture: Awaited<ReturnType<typeof activeDay1Fixture>>;
+beforeEach(async () => { fixture = await activeDay1Fixture(); token = fixture.token; });
 afterEach(() => unpinClock());
 
 const entryCount = async () => (await db.select().from(entries)).length;
 const setEventStatusDb = (s: 'ACTIVE' | 'INACTIVE') => db.update(events).set({ status: s });
 
 describe('check-in rules', () => {
-  it('accepts a valid Order ID with an active event and returns attendee + entry data', async () => {
-    const r = await scan(token, 'KRATU-00001');
+  it('accepts a valid Scan ID with an active event and returns attendee + entry data', async () => {
+    const r = await scan(token, 'EVENT-00001');
     expect(r.status).toBe(201);
     expect(r.body).toMatchObject({ success: true, message: 'Check-in successful' });
-    expect(r.body.data.attendee).toMatchObject({ orderId: 'KRATU-00001', company: 'Acme', contactNo: '9876543210', registrationType: 'VIP' });
-    expect(r.body.data.entry).toMatchObject({ eventDay: 'DAY_1', counterId: 'COUNTER_01', deviceId: 'DEVICE_01', operator: 'Operator 1', scannedAt: '2026-11-20T10:30:00+05:30' });
+    expect(r.body.data.attendee).toMatchObject({ orderId: 'EVENT-00001', company: 'Acme', contactNo: '9876543210', registrationType: 'VIP' });
+    expect(r.body.data.attendee.scanId).toBe(fixture.attendee.scanId);
+    expect(r.body.data.entry).toMatchObject({ counterId: 'COUNTER_01', deviceId: 'DEVICE_01', operator: 'Operator 1', scannedAt: '2026-11-20T10:30:00+05:30' });
+    expect(r.body.data.entry.eventId).toBeTruthy();
     expect(JSON.stringify(r.body)).not.toMatch(/PRESENT|ABSENT|attendance/i);
     expect(await entryCount()).toBe(1);
   });
 
-  it('rejects an invalid Order ID with INVALID_CODE and creates no entry', async () => {
+  it('rejects an invalid Scan ID with INVALID_CODE and creates no entry', async () => {
     const r = await scan(token, 'NOPE-123');
     expect(r.status).toBe(404);
     expect(r.body).toEqual({ success: false, message: 'Invalid barcode', error: { code: 'INVALID_CODE' } });
     expect(await entryCount()).toBe(0);
   });
 
-  it('rejects a valid Order ID while the event is inactive', async () => {
+  it('rejects a valid Scan ID while the event is inactive', async () => {
     await setEventStatusDb('INACTIVE');
-    const r = await scan(token, 'KRATU-00001');
+    const r = await scan(token, 'EVENT-00001');
     expect(r.status).toBe(403);
     expect(r.body).toEqual({ success: false, message: 'Event is currently inactive', error: { code: 'EVENT_INACTIVE' } });
     expect(await entryCount()).toBe(0);
@@ -43,41 +46,31 @@ describe('check-in rules', () => {
 
   it('inactive event blocks attendee lookup: even a valid code is audited without an attendee id', async () => {
     await setEventStatusDb('INACTIVE');
-    await scan(token, 'KRATU-00001');
+    await scan(token, 'EVENT-00001');
     const [a] = await db.select().from(checkinAttempts);
     expect(a.status).toBe('EVENT_INACTIVE');
     expect(a.attendeeId).toBeNull();
-    expect(a.submittedOrderId).toBe('KRATU-00001');
+    expect(a.submittedScanId).toBe(fixture.attendee.scanId);
     expect(a.eventStatusAtAttempt).toBe('INACTIVE');
     // and an invalid code is also EVENT_INACTIVE (never INVALID_CODE) because lookup never happens
     const r = await scan(token, 'DOES-NOT-EXIST');
     expect(r.body.error.code).toBe('EVENT_INACTIVE');
   });
 
-  it('rejects scans outside the configured event dates', async () => {
+  it('accepts scans before and after the informational event date while the event is active', async () => {
+    await api().post('/api/v1/auth/counter/logout').set('Authorization', `Bearer ${token}`).expect(200);
     for (const when of [BEFORE_EVENT, AFTER_EVENT]) {
       moveClock(when);
-      const t = await loginToken(1).catch(() => token);
-      const r = await scan(t, 'KRATU-00001');
-      expect(r.status).toBe(403);
-      expect(r.body.error.code).toBe('EVENT_NOT_ACTIVE_DATE');
+      const t = await loginToken(1);
+      const r = await scan(t, 'EVENT-00001');
+      expect(r.status).toBe(201);
     }
-    expect(await entryCount()).toBe(0);
-  });
-
-  it('rejects a counter that is not assigned to the current event day', async () => {
-    await db.update(counters).set({ assignedEventDays: ['DAY_2'] });
-    const r = await scan(token, 'KRATU-00001');
-    expect(r.status).toBe(403);
-    expect(r.body.error.code).toBe('COUNTER_NOT_ASSIGNED_TO_EVENT_DAY');
-    moveClock(DAY2);
-    const day2Token = await loginToken(1); // the Day 1 session (14h TTL) has expired by now
-    expect((await scan(day2Token, 'KRATU-00001')).status).toBe(201);
+    expect(await entryCount()).toBe(2);
   });
 
   it('rejects an administratively disabled counter that still holds a session row', async () => {
     await db.update(counters).set({ isEnabled: false });
-    const r = await scan(token, 'KRATU-00001');
+    const r = await scan(token, 'EVENT-00001');
     expect(r.status).toBe(403);
     expect(r.body.error.code).toBe('COUNTER_DISABLED');
     const attempt = (await db.select().from(checkinAttempts)).find((a) => a.status === 'COUNTER_DISABLED');
@@ -85,50 +78,74 @@ describe('check-in rules', () => {
   });
 
   it('rejects requests without a valid token (UNAUTHORIZED)', async () => {
-    const r = await api().post('/api/v1/checkins').send({ orderId: 'KRATU-00001', idempotencyKey: 'abcdefgh1' });
+    const r = await api().post('/api/v1/checkins').send({ scanId: fixture.attendee.scanId, idempotencyKey: 'abcdefgh1' });
     expect(r.status).toBe(401);
     expect(await entryCount()).toBe(0);
   });
 
   it('validates the request body', async () => {
-    const r = await api().post('/api/v1/checkins').set('Authorization', `Bearer ${token}`).send({ orderId: '', idempotencyKey: 'x' });
+    const r = await api().post('/api/v1/checkins').set('Authorization', `Bearer ${token}`).send({ scanId: '', idempotencyKey: 'x' });
     expect(r.status).toBe(422);
     expect(r.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('manual fallback uses the shared check-in workflow and returns both identifiers', async () => {
+    const r = await api().post('/api/v1/checkins/manual').set('Authorization', `Bearer ${token}`)
+      .send({ eventId: fixture.attendee.eventId, scanId: fixture.attendee.scanId, idempotencyKey: 'manual-key-0001' });
+    expect(r.status).toBe(201);
+    expect(r.body.data.attendee).toMatchObject({ scanId: fixture.attendee.scanId, orderId: fixture.attendee.orderId });
+    expect(await entryCount()).toBe(1);
+  });
+
+  it('rejects manual and normal scans for a different event, and rejects archived attendees', async () => {
+    const [otherEvent] = await db.insert(events).values({
+      eventName: 'Other event', eventDate: '2026-11-20', timezone: 'UTC', status: 'INACTIVE',
+    }).returning();
+    const otherAttendee = await makeAttendee('OTHER-EVENT-1', { eventId: otherEvent.id });
+    const wrongManualEvent = await api().post('/api/v1/checkins/manual').set('Authorization', `Bearer ${token}`)
+      .send({ eventId: otherEvent.id, scanId: fixture.attendee.scanId, idempotencyKey: 'wrong-event-001' });
+    const normalCrossEvent = await api().post('/api/v1/checkins').set('Authorization', `Bearer ${token}`)
+      .send({ scanId: otherAttendee.scanId, idempotencyKey: 'cross-event-0001' });
+    expect(wrongManualEvent.status).toBe(404);
+    expect(normalCrossEvent.status).toBe(404);
+
+    await db.update(attendees).set({ archivedAt: new Date() }).where(eq(attendees.id, fixture.attendee.id));
+    const archived = await scan(token, fixture.attendee.scanId);
+    expect(archived.status).toBe(404);
+    expect(await entryCount()).toBe(0);
   });
 });
 
 describe('repeat scans and idempotency', () => {
   it('same attendee twice at the same counter -> two entries', async () => {
-    expect((await scan(token, 'KRATU-00001')).status).toBe(201);
-    expect((await scan(token, 'KRATU-00001')).status).toBe(201);
+    expect((await scan(token, 'EVENT-00001')).status).toBe(201);
+    expect((await scan(token, 'EVENT-00001')).status).toBe(201);
     expect(await entryCount()).toBe(2);
   });
 
   it('same attendee at two different counters -> two entries', async () => {
     await makeCounter(2);
     const t2 = await loginToken(2);
-    await scan(token, 'KRATU-00001');
-    await scan(t2, 'KRATU-00001');
+    await scan(token, 'EVENT-00001');
+    await scan(t2, 'EVENT-00001');
     const rows = await db.select().from(entries);
     expect(rows.map((e) => e.counterIdentifierSnapshot).sort()).toEqual(['COUNTER_01', 'COUNTER_02']);
   });
 
-  it('same attendee on Day 1 and Day 2 -> separate entries with correct event days', async () => {
-    await scan(token, 'KRATU-00001');
-    moveClock(DAY2);
-    const day2Token = await loginToken(1);
-    await scan(day2Token, 'KRATU-00001');
-    expect((await db.select().from(entries)).map((e) => e.eventDay).sort()).toEqual(['DAY_1', 'DAY_2']);
+  it('same attendee can be checked in repeatedly on the same event', async () => {
+    await scan(token, 'EVENT-00001');
+    await scan(token, 'EVENT-00001');
+    expect(await entryCount()).toBe(2);
   });
 
   it('many scans with different idempotency keys all create entries', async () => {
-    for (let i = 0; i < 6; i++) expect((await scan(token, 'KRATU-00001', `key-multi-${i}-xyz`)).status).toBe(201);
+    for (let i = 0; i < 6; i++) expect((await scan(token, 'EVENT-00001', `key-multi-${i}-xyz`)).status).toBe(201);
     expect(await entryCount()).toBe(6);
   });
 
   it('a retry with the same idempotency key returns the original transaction, not a new entry', async () => {
-    const first = await scan(token, 'KRATU-00001', 'retry-key-0001');
-    const again = await scan(token, 'KRATU-00001', 'retry-key-0001');
+    const first = await scan(token, 'EVENT-00001', 'retry-key-0001');
+    const again = await scan(token, 'EVENT-00001', 'retry-key-0001');
     expect(first.status).toBe(201);
     expect(again.status).toBe(200);
     expect(again.body.data.entry.id).toBe(first.body.data.entry.id);
@@ -147,14 +164,14 @@ describe('repeat scans and idempotency', () => {
   });
 
   it('concurrent retries of one key produce exactly one entry and identical successful answers', async () => {
-    const rs = await Promise.all(Array.from({ length: 8 }, () => scan(token, 'KRATU-00001', 'same-key-concurrent')));
+    const rs = await Promise.all(Array.from({ length: 8 }, () => scan(token, 'EVENT-00001', 'same-key-concurrent')));
     expect(rs.every((r) => r.body.success === true)).toBe(true);
     expect(new Set(rs.map((r) => r.body.data.entry.id)).size).toBe(1);
     expect(await entryCount()).toBe(1);
   });
 
   it('concurrent scans with distinct keys all succeed (no lost or merged entries)', async () => {
-    const rs = await Promise.all(Array.from({ length: 25 }, (_, i) => scan(token, 'KRATU-00001', `distinct-key-${i}-abc`)));
+    const rs = await Promise.all(Array.from({ length: 25 }, (_, i) => scan(token, 'EVENT-00001', `distinct-key-${i}-abc`)));
     expect(rs.every((r) => r.status === 201)).toBe(true);
     expect(await entryCount()).toBe(25);
     expect((await db.select().from(checkinAttempts)).filter((a) => a.status === 'ACCEPTED')).toHaveLength(25);
@@ -169,7 +186,7 @@ describe('event activation concurrency', () => {
       await client.query('BEGIN');
       await client.query(`UPDATE events SET status = 'INACTIVE'`); // exclusive row lock, not yet committed
       let settled = false;
-      const pending = scan(token, 'KRATU-00001').then((r) => { settled = true; return r; });
+      const pending = scan(token, 'EVENT-00001').then((r) => { settled = true; return r; });
       await new Promise((r) => setTimeout(r, 400));
       expect(settled).toBe(false); // blocked on the event row lock
       await client.query('COMMIT');
@@ -182,7 +199,7 @@ describe('event activation concurrency', () => {
 
   it('deactivation waits for an in-flight accepted scan; every accepted attempt saw an ACTIVE event; nothing is accepted afterwards', async () => {
     const at = await adminToken();
-    const burst = Promise.all(Array.from({ length: 30 }, (_, i) => scan(token, 'KRATU-00001', `burst-key-${i}-abcd`)));
+    const burst = Promise.all(Array.from({ length: 30 }, (_, i) => scan(token, 'EVENT-00001', `burst-key-${i}-abcd`)));
     await new Promise((r) => setTimeout(r, 15));
     const off = await setEvent(at, 'INACTIVE');
     expect(off.status).toBe(200);
@@ -190,7 +207,7 @@ describe('event activation concurrency', () => {
     expect(results.every((r) => [201, 403].includes(r.status))).toBe(true);
     const acceptedBefore = (await db.select().from(entries)).length;
     // After the deactivation response, nothing more may be accepted.
-    const after = await Promise.all(Array.from({ length: 10 }, (_, i) => scan(token, 'KRATU-00001', `after-key-${i}-abcd`)));
+    const after = await Promise.all(Array.from({ length: 10 }, (_, i) => scan(token, 'EVENT-00001', `after-key-${i}-abcd`)));
     expect(after.every((r) => r.body.error?.code === 'EVENT_INACTIVE')).toBe(true);
     expect(await entryCount()).toBe(acceptedBefore);
     const accepted = (await db.select().from(checkinAttempts)).filter((a) => a.status === 'ACCEPTED');
@@ -201,13 +218,13 @@ describe('event activation concurrency', () => {
   it('activation through the admin API enables check-ins again', async () => {
     const at = await adminToken();
     await setEvent(at, 'INACTIVE');
-    expect((await scan(token, 'KRATU-00001')).status).toBe(403);
+    expect((await scan(token, 'EVENT-00001')).status).toBe(403);
     expect((await setEvent(at, 'ACTIVE')).body.message).toBe('Event activated');
-    expect((await scan(token, 'KRATU-00001')).status).toBe(201);
+    expect((await scan(token, 'EVENT-00001')).status).toBe(201);
   });
 
   it('returns every attendee order ID and name to authenticated counters', async () => {
-    await makeAttendee('KRATU-00002', { name: 'Second Attendee' });
+    await makeAttendee('EVENT-00002', { name: 'Second Attendee' });
 
     const r = await api().get('/api/v1/checkins/attendees')
       .set('Authorization', `Bearer ${token}`);
@@ -219,8 +236,8 @@ describe('event activation concurrency', () => {
       message: 'Attendee order IDs retrieved',
     });
     expect(r.body.data).toEqual([
-      { orderId: 'KRATU-00001', name: 'Test Attendee' },
-      { orderId: 'KRATU-00002', name: 'Second Attendee' },
+      { orderId: 'EVENT-00001', scanId: fixture.attendee.scanId, name: 'Test Attendee' },
+      { orderId: 'EVENT-00002', scanId: (await db.select().from(attendees)).find((a) => a.orderId === 'EVENT-00002')?.scanId, name: 'Second Attendee' },
     ]);
   });
 
@@ -232,8 +249,8 @@ describe('event activation concurrency', () => {
   it('check-in history lists only the counter\'s own entries', async () => {
     await makeCounter(2);
     const t2 = await loginToken(2);
-    await scan(token, 'KRATU-00001');
-    await scan(t2, 'KRATU-00001');
+    await scan(token, 'EVENT-00001');
+    await scan(t2, 'EVENT-00001');
     const r = await asAdmin(token).get('/api/v1/checkins/history');
     expect(r.status).toBe(200);
     expect(r.headers['cache-control']).toBe('no-store');
@@ -242,7 +259,7 @@ describe('event activation concurrency', () => {
   });
 
   it('check-in history shows the result of accepted and rejected scans', async () => {
-    await scan(token, 'KRATU-00001');
+    await scan(token, 'EVENT-00001');
     await scan(token, 'INVALID-ORDER');
 
     const r = await asAdmin(token).get('/api/v1/checkins/history?pageSize=50&sortOrder=asc');
@@ -250,13 +267,13 @@ describe('event activation concurrency', () => {
     expect(r.status).toBe(200);
     expect(r.body.data.items).toHaveLength(2);
     expect(r.body.data.items).toMatchObject([
-      { accepted: true, result: 'ACCEPTED', status: 'ACCEPTED', orderId: 'KRATU-00001', rejectionReason: null },
-      { accepted: false, result: 'REJECTED', status: 'INVALID_CODE', orderId: 'INVALID-ORDER', rejectionReason: 'Invalid barcode' },
+      { accepted: true, result: 'ACCEPTED', status: 'ACCEPTED', orderId: 'EVENT-00001', rejectionReason: null },
+      { accepted: false, result: 'REJECTED', status: 'INVALID_CODE', orderId: null, submittedScanId: 'INVALID-ORDER', rejectionReason: 'Invalid barcode' },
     ]);
   });
 
   it('returns the last accepted entry without including rejected scans', async () => {
-    await scan(token, 'KRATU-00001');
+    await scan(token, 'EVENT-00001');
     await scan(token, 'INVALID-ORDER');
 
     const r = await asAdmin(token).get('/api/v1/checkins/last-accepted');
@@ -267,8 +284,8 @@ describe('event activation concurrency', () => {
       success: true,
       message: 'Last accepted entry retrieved',
       data: {
-        attendee: { orderId: 'KRATU-00001', name: 'Test Attendee' },
-        entry: { orderId: 'KRATU-00001', counterId: 'COUNTER_01' },
+        attendee: { orderId: 'EVENT-00001', name: 'Test Attendee' },
+        entry: { orderId: 'EVENT-00001', counterId: 'COUNTER_01' },
       },
     });
   });

@@ -7,7 +7,7 @@ const dateish = z.string().trim().refine(
   'Use YYYY-MM-DD or an ISO-8601 timestamp');
 
 export const filterShape = {
-  eventDay: z.enum(['DAY_1', 'DAY_2']).optional(),
+  eventId: z.string().uuid().optional(),
   counterId: z.string().trim().max(50).optional(),
   operator: z.string().trim().max(150).optional(),
   orderId: z.string().trim().max(100).optional(),
@@ -16,8 +16,7 @@ export const filterShape = {
 };
 const format = z.enum(['json', 'csv', 'xlsx']).default('json');
 
-export const summaryQuery = z.object({ eventDay: filterShape.eventDay });
-export const dayParam = z.object({ day: z.enum(['DAY_1', 'DAY_2']) });
+export const summaryQuery = z.object({ eventId: filterShape.eventId });
 export const attemptIdParam = z.object({ id: z.string().uuid() });
 export const updateAttemptStatusSchema = z.object({
   status: z.enum(['ACCEPTED', 'NOT_PERMITTED']),
@@ -26,7 +25,7 @@ export const updateAttemptStatusSchema = z.object({
 
 export const entriesQuery = paginationSchema.extend({
   ...filterShape, format,
-  sortBy: z.enum(['scannedAt', 'orderId', 'name', 'eventDay', 'counterId', 'operator']).default('scannedAt'),
+  sortBy: z.enum(['scannedAt', 'orderId', 'name', 'counterId', 'operator']).default('scannedAt'),
   sortOrder: sortOrderSchema,
 });
 
@@ -39,12 +38,12 @@ export const attemptsQuery = paginationSchema.extend({
 });
 
 export const consolidatedQuery = paginationSchema.extend({
-  eventDay: filterShape.eventDay, orderId: filterShape.orderId, from: filterShape.from, to: filterShape.to, format,
+  eventId: filterShape.eventId, orderId: filterShape.orderId, from: filterShape.from, to: filterShape.to, format,
   sortBy: z.enum(['orderId', 'name', 'totalEntries', 'lastEntryAt']).default('orderId'),
   sortOrder: sortOrderSchema.default('asc'),
 });
 
-export const groupQuery = z.object({ eventDay: filterShape.eventDay, from: filterShape.from, to: filterShape.to, format });
+export const groupQuery = z.object({ eventId: filterShape.eventId, from: filterShape.from, to: filterShape.to, format });
 export const recentQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).default(25) });
 
 export type Filters = z.infer<z.ZodObject<typeof filterShape>>;

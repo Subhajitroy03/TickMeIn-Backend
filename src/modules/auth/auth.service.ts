@@ -3,15 +3,16 @@ import { and, eq, gt } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { db } from '../../config/database';
 import { env } from '../../config/env';
-import { counterSessions, counters, moderators, type Counter, type CounterSession, type Moderator } from '../../db/schema';
+import { adminUsers, counterSessions, counters, type Counter, type CounterSession } from '../../db/schema';
 import { JWT_ISSUER } from '../../middleware/authenticate';
 import { AppError, unauthorized } from '../../utils/app-error';
 import { clock } from '../../utils/clock';
 import { DUMMY_HASH, verifyPassword } from '../../utils/passwords';
 import { parseDurationMs } from '../../utils/time';
 import { toCounterDto } from '../counters/counter.dto';
-import { getEvent, toEventDto } from '../events/event.service';
+import { getEventById, toEventDto } from '../events/event.service';
 import { endSessions, expireCounterSessions, lockCounter, refreshLiveStatus } from '../sessions/session.service';
+import { adminUserById } from '../access-control/access-control.service';
 
 export async function adminLogin(input: { email: string; password: string }) {
   const email = input.email.toLowerCase();
@@ -23,30 +24,42 @@ export async function adminLogin(input: { email: string; password: string }) {
     const token = jwt.sign({ role: 'admin', exp }, env.JWT_SECRET, {
       algorithm: 'HS256', issuer: JWT_ISSUER, subject: env.ADMIN_EMAIL.toLowerCase(), jwtid: crypto.randomUUID(),
     });
-    return { token, tokenType: 'Bearer', expiresAt: new Date(exp * 1000), admin: { email: env.ADMIN_EMAIL.toLowerCase(), role: 'admin' } };
+    return {
+      token, tokenType: 'Bearer', expiresAt: new Date(exp * 1000),
+      admin: {
+        id: null, email: env.ADMIN_EMAIL.toLowerCase(), isRootAdmin: true,
+        role: { id: null, name: 'Owner' }, permissions: ['*'],
+      },
+    };
   }
 
-  const [moderator] = await db.select().from(moderators).where(eq(moderators.email, email)).limit(1);
-  const moderatorPassOk = await verifyPassword(input.password, moderator?.passwordHash ?? DUMMY_HASH);
-  if (!moderator || !moderatorPassOk) throw unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+  const [user] = await db.select().from(adminUsers).where(eq(adminUsers.email, email)).limit(1);
+  const userPassOk = await verifyPassword(input.password, user?.passwordHash ?? DUMMY_HASH);
+  if (!user || !userPassOk) throw unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
   // exp is derived from the app clock (same clock the guards use), not from jsonwebtoken's wall clock.
   const exp = Math.floor((clock.now().getTime() + parseDurationMs(env.ADMIN_JWT_EXPIRES_IN)) / 1000);
-  const token = jwt.sign({ role: 'moderator', exp }, env.JWT_SECRET, {
-    algorithm: 'HS256', issuer: JWT_ISSUER, subject: moderator.id, jwtid: crypto.randomUUID(),
+  const token = jwt.sign({ role: 'admin', exp }, env.JWT_SECRET, {
+    algorithm: 'HS256', issuer: JWT_ISSUER, subject: user.id, jwtid: crypto.randomUUID(),
   });
-  return { token, tokenType: 'Bearer', expiresAt: new Date(exp * 1000), admin: { email: moderator.email, role: 'moderator' } };
+  return { token, tokenType: 'Bearer', expiresAt: new Date(exp * 1000), admin: await adminUserById(user.id) };
 }
 
-export async function moderatorProfile(moderatorId: string): Promise<Pick<Moderator, 'id' | 'email' | 'role'>> {
-  const [moderator] = await db.select({
-    id: moderators.id, email: moderators.email, role: moderators.role,
-  }).from(moderators).where(eq(moderators.id, moderatorId)).limit(1);
-  if (!moderator) throw unauthorized('Invalid or malformed token', 'INVALID_TOKEN');
-  return moderator;
+export async function adminProfile(auth: NonNullable<Express.Request['auth']>) {
+  if (auth.isRootAdmin) {
+    return {
+      id: null, email: env.ADMIN_EMAIL.toLowerCase(), isRootAdmin: true,
+      role: { id: null, name: 'Owner' }, permissions: ['*'],
+    };
+  }
+  const user = await adminUserById(auth.sub);
+  return {
+    ...user, isRootAdmin: false,
+    permissions: user.role.permissions.map(({ section, action }) => `${section}:${action}`),
+  };
 }
 
 const sessionInfo = (s: CounterSession) => ({
-  id: s.id, loginAt: s.loginAt, lastActivityAt: s.lastActivityAt, expiresAt: s.expiresAt,
+  id: s.id, eventId: s.eventId, loginAt: s.loginAt, lastActivityAt: s.lastActivityAt, expiresAt: s.expiresAt,
   expiresInSeconds: Math.max(0, Math.floor((s.expiresAt.getTime() - clock.now().getTime()) / 1000)),
 });
 
@@ -74,7 +87,7 @@ export async function counterLogin(loginId: string, password: string, ip?: strin
       await endSessions(tx, c.id, { reason: 'SUPERSEDED', now });
     }
     const [s] = await tx.insert(counterSessions).values({
-      counterId: c.id, tokenJti: jti, deviceIdSnapshot: c.deviceId, operatorNameSnapshot: c.assignedOperator,
+      counterId: c.id, eventId: c.eventId, tokenJti: jti, deviceIdSnapshot: c.deviceId, operatorNameSnapshot: c.assignedOperator,
       loginIp: ip?.slice(0, 64) ?? null, loginAt: now, lastActivityAt: now, expiresAt, status: 'ACTIVE',
     }).returning();
     await refreshLiveStatus(tx, c.id, now);
@@ -87,7 +100,7 @@ export async function counterLogin(loginId: string, password: string, ip?: strin
   return {
     token, tokenType: 'Bearer',
     counter: { id: counter.id, counterId: counter.counterId, deviceId: counter.deviceId,
-      assignedOperator: counter.assignedOperator, assignedEventDays: counter.assignedEventDays },
+      eventId: counter.eventId, assignedOperator: counter.assignedOperator },
     session: sessionInfo(session),
   };
 }
@@ -104,12 +117,13 @@ export async function counterLogout(counter: Counter, session: CounterSession) {
 /** Profile of the authenticated counter, read from the session (never from request input). */
 export async function counterProfile(counter: Counter, session: CounterSession) {
   const [fresh] = await db.select().from(counters).where(eq(counters.id, counter.id));
-  const event = await getEvent();
+  const event = await getEventById(session.eventId);
   const dto = toCounterDto(fresh ?? counter);
   const { loginId: _l, allowMultipleSessions: _a, ...safe } = dto;
   void _l; void _a;
-  return { counter: safe, session: sessionInfo(session), event: { eventName: event.eventName, status: event.status,
-    day1Date: event.day1Date, day2Date: event.day2Date, timezone: event.timezone } };
+  return { counter: safe, session: sessionInfo(session), event: {
+    id: event.id, eventName: event.eventName, eventDate: event.eventDate, status: event.status, timezone: event.timezone,
+  } };
 }
 
 export { toEventDto };

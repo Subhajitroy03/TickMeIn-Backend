@@ -1,12 +1,14 @@
 import { Router } from 'express';
-import { adminOnly } from '../../middleware/authenticate';
+import { adminOnly, requirePermission } from '../../middleware/authenticate';
 import { validate } from '../../middleware/validate';
-import { createEventHandler, getEventHandler, setEventStatusHandler, updateEventHandler } from './event.controller';
-import { createEventSchema, eventStatusSchema, updateEventSchema } from './event.schemas';
+import { createEventHandler, getActiveEventHandler, getEventHandler, listEventsHandler, setEventStatusHandler, updateEventHandler } from './event.controller';
+import { createEventSchema, eventIdParam, eventStatusSchema, updateEventSchema } from './event.schemas';
 
 export const eventRoutes = Router();
 eventRoutes.use(adminOnly);
-eventRoutes.post('/', validate({ body: createEventSchema }), createEventHandler);
-eventRoutes.get('/', getEventHandler);
-eventRoutes.put('/', validate({ body: updateEventSchema }), updateEventHandler);
-eventRoutes.patch('/status', validate({ body: eventStatusSchema }), setEventStatusHandler);
+eventRoutes.post('/', requirePermission('events', 'create'), validate({ body: createEventSchema }), createEventHandler);
+eventRoutes.get('/', requirePermission('events', 'view'), listEventsHandler);
+eventRoutes.get('/active', requirePermission('events', 'view'), getActiveEventHandler);
+eventRoutes.get('/:id', requirePermission('events', 'view'), validate({ params: eventIdParam }), getEventHandler);
+eventRoutes.put('/:id', requirePermission('events', 'update'), validate({ params: eventIdParam, body: updateEventSchema }), updateEventHandler);
+eventRoutes.patch('/:id/status', requirePermission('events', 'manage'), validate({ params: eventIdParam, body: eventStatusSchema }), setEventStatusHandler);

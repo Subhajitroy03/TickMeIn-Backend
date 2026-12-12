@@ -5,7 +5,7 @@ export default defineConfig({
   dialect: 'postgresql',
   schema: './src/db/schema/index.ts',
   out: './src/db/migrations',
-  dbCredentials: { url: process.env.DATABASE_URL ?? 'postgres://localhost:5432/kratu' },
+  dbCredentials: { url: process.env.DATABASE_URL ?? 'postgres://localhost:5432/checkmein' },
   strict: true,
   verbose: true,
 });

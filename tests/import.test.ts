@@ -10,72 +10,86 @@ const confirm = (importId: string) => asAdmin(at).post('/api/v1/admin/attendees/
 
 describe('Excel attendee import', () => {
   it('previews a valid file without inserting anything', async () => {
-    const buf = await makeXlsx([HEADER, ['KRATU-1', 'Asha', 'Acme', '9876543210', 'VIP', 'asha@example.com'], ['KRATU-2', 'Ben', 'Beta', '9123456780', 'Delegate', 'ben@example.com']]);
+    const buf = await makeXlsx([HEADER, ['EVENT-1', 'Asha', 'Acme', '9876543210', 'VIP', 'asha@example.com'], ['EVENT-2', 'Ben', 'Beta', '9123456780', 'Delegate', 'ben@example.com']]);
     const r = await upload(at, buf);
     expect(r.status).toBe(200);
     expect(r.body.data).toMatchObject({ totalRows: 2, validCount: 2, invalidCount: 0, existingCount: 0 });
     expect(r.body.data.importId).toBeTruthy();
     expect(r.body.data.validRows).toHaveLength(2);
+    expect(r.body.data.validRows.every((row: Record<string, unknown>) => !('scanId' in row))).toBe(true);
     expect(await count()).toBe(0);
   });
 
   it('confirms and inserts all attendee columns correctly', async () => {
-    const buf = await makeXlsx([HEADER, ['KRATU-1', '  Asha  ', 'Acme', '9876543210', 'VIP', 'asha@example.com', 'Non-Veg']]);
+    const buf = await makeXlsx([HEADER, ['EVENT-1', '  Asha  ', 'Acme', '9876543210', 'VIP', 'asha@example.com', 'Non-Veg']]);
     const p = await upload(at, buf);
     const c = await confirm(p.body.data.importId);
     expect(c.status).toBe(200);
     expect(c.body).toMatchObject({ success: true, message: 'Import completed', data: { totalRows: 1, imported: 1, skipped: 0, failed: 0, errors: [] } });
     const [a] = await db.select().from(attendees);
-    expect(a).toMatchObject({ orderId: 'KRATU-1', name: 'Asha', company: 'Acme', contactNo: '9876543210', registrationType: 'VIP', email: 'asha@example.com', mealPreference: 'NON_VEG' });
+    expect(a).toMatchObject({ orderId: 'EVENT-1', name: 'Asha', company: 'Acme', contactNo: '9876543210', registrationType: 'VIP', email: 'asha@example.com', mealPreference: 'NON_VEG' });
+    expect(a.scanId).toMatch(/^[A-HJ-NP-Z2-9]{10}$/);
   });
 
   it('combines First Name and Last Name into the stored name', async () => {
     const p = await upload(at, await makeXlsx([
       ['Order ID', 'First Name', 'Last Name', 'Company'],
-      ['KRATU-1', '  Asha ', ' Roy  ', 'Acme'],
+      ['EVENT-1', '  Asha ', ' Roy  ', 'Acme'],
     ]));
     expect(p.body.data.validRows[0].name).toBe('Asha Roy');
     await confirm(p.body.data.importId);
     const [a] = await db.select().from(attendees);
-    expect(a).toMatchObject({ orderId: 'KRATU-1', name: 'Asha Roy', company: 'Acme' });
+    expect(a).toMatchObject({ orderId: 'EVENT-1', name: 'Asha Roy', company: 'Acme' });
   });
 
-  it('flags a missing Order ID with a row number and does not insert that row', async () => {
+  it('generates Order IDs for rows that omit them', async () => {
     const p = await upload(at, await makeXlsx([HEADER, ['', 'No Id', 'Acme', '1', 'VIP', 'a@b.co'], ['OK-1', 'Fine', null, null, null, null]]));
-    expect(p.body.data.invalidRows).toEqual([{ rowNumber: 2, orderId: null, errors: ['Order ID is required'] }]);
+    expect(p.body.data).toMatchObject({ validCount: 2, invalidRows: [] });
     const c = await confirm(p.body.data.importId);
-    expect(c.body.data).toMatchObject({ imported: 1, failed: 1 });
-    expect(c.body.data.errors[0].rowNumber).toBe(2);
-    expect(await count()).toBe(1);
+    expect(c.body.data).toMatchObject({ imported: 2, failed: 0 });
+    expect(c.body.data.importedRows).toHaveLength(2);
+    expect(c.body.data.importedRows[0]).toMatchObject({ rowNumber: 2, name: 'No Id' });
+    expect(c.body.data.importedRows[1]).toMatchObject({ rowNumber: 3, name: 'Fine', orderId: 'OK-1' });
+    expect(c.body.data.importedRows[0].orderId).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+    expect(await count()).toBe(2);
   });
 
   it('flags a missing Name', async () => {
-    const p = await upload(at, await makeXlsx([HEADER, ['KRATU-9', '', null, null, null, null]]));
-    expect(p.body.data.invalidRows[0]).toMatchObject({ rowNumber: 2, orderId: 'KRATU-9', errors: ['Name is required'] });
+    const p = await upload(at, await makeXlsx([HEADER, ['EVENT-9', '', null, null, null, null]]));
+    expect(p.body.data.invalidRows[0]).toMatchObject({ rowNumber: 2, orderId: 'EVENT-9', errors: ['Name is required'] });
     expect(p.body.data.validCount).toBe(0);
   });
 
   it('stores missing optional values as NULL', async () => {
-    const p = await upload(at, await makeXlsx([HEADER, ['KRATU-1', 'Only Name', null, null, null, null]]));
+    const p = await upload(at, await makeXlsx([HEADER, ['EVENT-1', 'Only Name', null, null, null, null]]));
     await confirm(p.body.data.importId);
     const [a] = await db.select().from(attendees);
     expect(a).toMatchObject({ company: null, contactNo: null, registrationType: null, email: null });
   });
 
   it('works when optional columns are absent entirely and ignores extra columns in any order', async () => {
-    const buf = await makeXlsx([['Junk', 'name', 'Order ID', 'Seat', 'Registration Type'], ['x', 'Zed', 'KRATU-5', '12A', 'Speaker']]);
+    const buf = await makeXlsx([['Junk', 'name', 'Order ID', 'Seat', 'Registration Type'], ['x', 'Zed', 'EVENT-5', '12A', 'Speaker']]);
     const p = await upload(at, buf);
     expect(p.body.data.validCount).toBe(1);
     await confirm(p.body.data.importId);
     const [a] = await db.select().from(attendees);
-    expect(a).toMatchObject({ orderId: 'KRATU-5', name: 'Zed', registrationType: 'Speaker', company: null });
+    expect(a).toMatchObject({ orderId: 'EVENT-5', name: 'Zed', registrationType: 'Speaker', company: null });
     expect(Object.keys(a)).not.toContain('seat');
   });
 
   it('rejects a file missing a required column', async () => {
-    const r = await upload(at, await makeXlsx([['Name', 'Company'], ['A', 'B']]));
+    const r = await upload(at, await makeXlsx([['Order ID', 'Company'], ['A-1', 'B']]));
     expect(r.status).toBe(422);
     expect(r.body.error.code).toBe('MISSING_COLUMNS');
+  });
+
+  it('accepts a file without an Order ID column', async () => {
+    const p = await upload(at, await makeXlsx([['Name', 'Company'], ['A', 'Acme']]));
+    expect(p.status).toBe(200);
+    expect(p.body.data.validCount).toBe(1);
+    const c = await confirm(p.body.data.importId);
+    expect(c.body.data.importedRows[0]).toMatchObject({ rowNumber: 2, name: 'A' });
+    expect(c.body.data.importedRows[0].orderId).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
   });
 
   it('detects duplicate Order IDs inside the file (all occurrences are rejected, nothing guessed)', async () => {
@@ -87,14 +101,14 @@ describe('Excel attendee import', () => {
   });
 
   it('detects Order IDs already in the database and never overwrites them', async () => {
-    await makeAttendee('KRATU-1', { name: 'Original Name' });
-    const p = await upload(at, await makeXlsx([HEADER, ['KRATU-1', 'Changed Name'], ['KRATU-2', 'New Person']]));
+    await makeAttendee('EVENT-1', { name: 'Original Name' });
+    const p = await upload(at, await makeXlsx([HEADER, ['EVENT-1', 'Changed Name'], ['EVENT-2', 'New Person']]));
     expect(p.body.data).toMatchObject({ validCount: 1, existingCount: 1, invalidCount: 0 });
-    expect(p.body.data.existingRows[0].orderId).toBe('KRATU-1');
+    expect(p.body.data.existingRows[0].orderId).toBe('EVENT-1');
     const c = await confirm(p.body.data.importId);
     expect(c.body.data).toMatchObject({ imported: 1, skipped: 1, failed: 0 });
     const rows = await db.select().from(attendees);
-    expect(rows.find((a) => a.orderId === 'KRATU-1')?.name).toBe('Original Name');
+    expect(rows.find((a) => a.orderId === 'EVENT-1')?.name).toBe('Original Name');
   });
 
   it('preserves leading zeros in Order IDs and contact numbers (text cells)', async () => {

@@ -1,7 +1,11 @@
 import { Router } from 'express';
-import { adminOnly } from '../../middleware/authenticate';
+import { adminOnly, requirePermission } from '../../middleware/authenticate';
 import { exportAttendees } from './attendee-export.controller';
 
 export const attendeeExportRoutes = Router();
 attendeeExportRoutes.use(adminOnly);
-attendeeExportRoutes.get('/attendees', exportAttendees);
+attendeeExportRoutes.use((_req, res, next) => {
+  res.setHeader('Deprecation', 'true');
+  next();
+});
+attendeeExportRoutes.get('/attendees', requirePermission('attendees', 'export'), exportAttendees);

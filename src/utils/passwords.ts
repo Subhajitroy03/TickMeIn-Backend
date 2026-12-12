@@ -8,7 +8,7 @@ export const hashPassword = (plain: string) => bcrypt.hash(plain, env.BCRYPT_ROU
 export const verifyPassword = (plain: string, hash: string) => bcrypt.compare(plain, hash);
 
 /** Compared against when a login id does not exist, so response time does not reveal valid ids. */
-export const DUMMY_HASH = bcrypt.hashSync('kratu-dummy-password', 10);
+export const DUMMY_HASH = bcrypt.hashSync('checkmein-dummy-password', 10);
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
 export function generatePassword(length = 16): string {

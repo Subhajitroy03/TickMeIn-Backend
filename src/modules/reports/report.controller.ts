@@ -22,7 +22,6 @@ async function paged<Q extends { page: number; pageSize: number; format: Format 
 }
 
 export const summary = asyncHandler(async (req, res) => sendSuccess(res, await svc.summary(req.query as never), 'Summary retrieved'));
-export const dayReport = asyncHandler(async (req, res) => sendSuccess(res, await svc.summary({ eventDay: req.params.day as 'DAY_1' | 'DAY_2' }), 'Day report retrieved'));
 
 export const entries = asyncHandler((req, res) => paged<EntriesQuery>(req, res, 'entries', svc.entryColumns, svc.entriesReport));
 export const attempts = asyncHandler((req, res) => paged<AttemptsQuery>(req, res, 'attempts', svc.attemptColumns, svc.attemptsReport));

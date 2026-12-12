@@ -5,15 +5,15 @@ import { conflict, notFound, unprocessable } from '../../utils/app-error';
 import { offsetOf, pageResult } from '../../utils/pagination';
 import { formatInTimeZone, parseRangeBoundary } from '../../utils/time';
 import { attemptDto, entryDto } from '../audit/audit.dto';
-import { getEvent, toEventDto } from '../events/event.service';
+import { getEvent, getEventById, toEventDto } from '../events/event.service';
 import { sweepExpiredSessions } from '../sessions/session.service';
 import type { AttemptsQuery, ConsolidatedQuery, EntriesQuery, Filters, GroupQuery } from './report.schemas';
 import type { Column } from './export';
 
 export const EXPORT_ROW_LIMIT = 50_000;
 
-async function range(q: { from?: string; to?: string }) {
-  const ev = await getEvent();
+async function range(q: { eventId?: string; from?: string; to?: string }) {
+  const ev = q.eventId ? await getEventById(q.eventId) : await getEvent();
   const from = q.from ? parseRangeBoundary(q.from, ev.timezone, false) : undefined;
   const to = q.to ? parseRangeBoundary(q.to, ev.timezone, true) : undefined;
   if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime()))) throw unprocessable('Invalid date range', 'INVALID_DATE_RANGE');
@@ -22,7 +22,7 @@ async function range(q: { from?: string; to?: string }) {
 }
 
 const entryConds = (q: Filters, r: { from?: Date; to?: Date }): SQL[] => [
-  ...(q.eventDay ? [eq(entries.eventDay, q.eventDay)] : []),
+  ...(q.eventId ? [eq(entries.eventId, q.eventId)] : []),
   ...(q.counterId ? [eq(entries.counterIdentifierSnapshot, q.counterId)] : []),
   ...(q.operator ? [eq(entries.operatorNameSnapshot, q.operator)] : []),
   ...(q.orderId ? [eq(entries.orderIdSnapshot, q.orderId)] : []),
@@ -30,7 +30,7 @@ const entryConds = (q: Filters, r: { from?: Date; to?: Date }): SQL[] => [
   ...(r.to ? [lte(entries.scannedAt, r.to)] : []),
 ];
 const attemptConds = (q: Filters, r: { from?: Date; to?: Date }): SQL[] => [
-  ...(q.eventDay ? [eq(checkinAttempts.eventDay, q.eventDay)] : []),
+  ...(q.eventId ? [eq(checkinAttempts.eventId, q.eventId)] : []),
   ...(q.counterId ? [eq(checkinAttempts.counterIdentifierSnapshot, q.counterId)] : []),
   ...(q.operator ? [eq(checkinAttempts.operatorNameSnapshot, q.operator)] : []),
   ...(q.orderId ? [eq(checkinAttempts.submittedOrderId, q.orderId)] : []),
@@ -39,19 +39,16 @@ const attemptConds = (q: Filters, r: { from?: Date; to?: Date }): SQL[] => [
 ];
 
 // ---------------------------------------------------------------- summary / dashboard
-export async function summary(filter: { eventDay?: 'DAY_1' | 'DAY_2' } = {}) {
+export async function summary(filter: { eventId?: string } = {}) {
   await sweepExpiredSessions();
-  const event = await getEvent();
-  const ec = entryConds({ eventDay: filter.eventDay }, {});
-  const ac = attemptConds({ eventDay: filter.eventDay }, {});
+  const event = filter.eventId ? await getEventById(filter.eventId) : await getEvent();
+  const ec = entryConds({ eventId: filter.eventId }, {});
+  const ac = attemptConds({ eventId: filter.eventId }, {});
   const [[reg], [ent], [att], byStatus, [cnt], counterWise, recentEntries, recentInvalid] = await Promise.all([
     db.select({ n: count() }).from(attendees),
     db.select({
       total: count(),
-      // DISTINCT over the whole filtered set: never Day1-unique + Day2-unique.
       uniqueAttendees: sql<number>`count(distinct ${entries.attendeeId})::int`,
-      day1: sql<number>`count(*) filter (where ${entries.eventDay} = 'DAY_1')::int`,
-      day2: sql<number>`count(*) filter (where ${entries.eventDay} = 'DAY_2')::int`,
     }).from(entries).where(and(...ec)),
     db.select({
       total: count(),
@@ -66,15 +63,15 @@ export async function summary(filter: { eventDay?: 'DAY_1' | 'DAY_2' } = {}) {
       enabled: sql<number>`count(*) filter (where ${counters.isEnabled})::int`,
       disabled: sql<number>`count(*) filter (where not ${counters.isEnabled})::int`,
     }).from(counters),
-    counterReportRows({ eventDay: filter.eventDay }, {}),
+    counterReportRows({ eventId: filter.eventId }, {}),
     db.select().from(entries).where(and(...ec)).orderBy(desc(entries.scannedAt)).limit(20),
     db.select().from(checkinAttempts).where(and(eq(checkinAttempts.status, 'INVALID_CODE'), ...ac)).orderBy(desc(checkinAttempts.attemptedAt)).limit(20),
   ]);
   return {
     event: toEventDto(event),
-    filter: { eventDay: filter.eventDay ?? null },
+    filter: { eventId: filter.eventId ?? null },
     attendees: { totalRegistered: reg.n },
-    entries: { total: ent.total, day1: ent.day1, day2: ent.day2, uniqueAttendees: ent.uniqueAttendees },
+    entries: { total: ent.total, uniqueAttendees: ent.uniqueAttendees },
     attempts: { total: att.total, accepted: att.accepted, rejected: att.rejected,
       byStatus: Object.fromEntries(byStatus.map((s) => [s.status, s.n])) },
     counters: cnt,
@@ -86,11 +83,12 @@ export async function summary(filter: { eventDay?: 'DAY_1' | 'DAY_2' } = {}) {
 
 // ---------------------------------------------------------------- entries report
 const ENTRY_COLUMNS: Column[] = [
-  { header: 'Order ID', key: 'orderId' }, { header: 'Attendee Name', key: 'attendeeName', width: 26 },
+  { header: 'Order ID', key: 'orderId' }, { header: 'Scan ID', key: 'scanId', width: 14 },
+  { header: 'Attendee Name', key: 'attendeeName', width: 26 },
   { header: 'Company', key: 'company', width: 24 }, { header: 'Registration Type', key: 'registrationType' }, { header: 'Meal Preference', key: 'mealPreference' },
   { header: 'Result', key: 'result' },
   { header: 'Contact No.', key: 'contactNo' }, { header: 'Email Id', key: 'email', width: 28 },
-  { header: 'Event Day', key: 'eventDay' }, { header: 'Counter ID', key: 'counterId' }, { header: 'Device ID', key: 'deviceId' },
+  { header: 'Event ID', key: 'eventId' }, { header: 'Counter ID', key: 'counterId' }, { header: 'Device ID', key: 'deviceId' },
   { header: 'Operator', key: 'operator', width: 22 }, { header: 'Scanned At', key: 'scannedAt', width: 26 },
   { header: 'Entry Transaction ID', key: 'entryId', width: 38 },
 ];
@@ -100,7 +98,7 @@ export async function entriesReport(q: EntriesQuery, all: boolean) {
   const r = await range(q);
   const where = and(...entryConds(q, r));
   const sortCol = { scannedAt: entries.scannedAt, orderId: entries.orderIdSnapshot, name: entries.attendeeNameSnapshot,
-    eventDay: entries.eventDay, counterId: entries.counterIdentifierSnapshot, operator: entries.operatorNameSnapshot }[q.sortBy];
+    counterId: entries.counterIdentifierSnapshot, operator: entries.operatorNameSnapshot }[q.sortBy];
   const order = q.sortOrder === 'asc' ? asc(sortCol) : desc(sortCol);
   let query = db.select({ e: entries, a: attendees, t: checkinAttempts }).from(entries).innerJoin(attendees, eq(attendees.id, entries.attendeeId))
     .leftJoin(checkinAttempts, eq(checkinAttempts.entryId, entries.id))
@@ -108,10 +106,10 @@ export async function entriesReport(q: EntriesQuery, all: boolean) {
   query = all ? query.limit(EXPORT_ROW_LIMIT) : query.limit(q.pageSize).offset(offsetOf(q.page, q.pageSize));
   const [rows, [{ total }]] = await Promise.all([query, db.select({ total: count() }).from(entries).where(where)]);
   const items = rows.map(({ e, a, t }) => ({
-    entryId: e.id, orderId: e.orderIdSnapshot, attendeeName: e.attendeeNameSnapshot, company: a.company,
+    entryId: e.id, orderId: e.orderIdSnapshot, scanId: a.scanId, attendeeName: e.attendeeNameSnapshot, company: a.company,
     registrationType: a.registrationType, mealPreference: a.mealPreference,
     result: t?.status === 'ACCEPTED' ? 'ACCEPTED' : 'REJECTED',
-    contactNo: a.contactNo, email: a.email, eventDay: e.eventDay,
+    contactNo: a.contactNo, email: a.email, eventId: e.eventId,
     counterId: e.counterIdentifierSnapshot, deviceId: e.deviceIdSnapshot, operator: e.operatorNameSnapshot,
     scannedAt: formatInTimeZone(e.scannedAt, r.tz),
   }));
@@ -121,9 +119,10 @@ export async function entriesReport(q: EntriesQuery, all: boolean) {
 // ---------------------------------------------------------------- attempts report
 export const attemptColumns: Column[] = [
   { header: 'Attempt ID', key: 'attemptId', width: 38 }, { header: 'Attempted At', key: 'attemptedAt', width: 26 },
-  { header: 'Submitted Order ID', key: 'submittedOrderId', width: 22 }, { header: 'Result', key: 'result' },
+  { header: 'Submitted Order ID', key: 'submittedOrderId', width: 22 },
+  { header: 'Submitted Scan ID', key: 'submittedScanId', width: 16 }, { header: 'Result', key: 'result' },
   { header: 'Status', key: 'status', width: 32 }, { header: 'Rejection Reason', key: 'rejectionReason', width: 40 },
-  { header: 'Event Status At Attempt', key: 'eventStatusAtAttempt' }, { header: 'Event Day', key: 'eventDay' },
+  { header: 'Event Status At Attempt', key: 'eventStatusAtAttempt' }, { header: 'Event ID', key: 'eventId' },
   { header: 'Counter ID', key: 'counterId' }, { header: 'Device ID', key: 'deviceId' }, { header: 'Operator', key: 'operator', width: 22 },
   { header: 'Attendee Name', key: 'attendeeName', width: 26 }, { header: 'Entry Transaction ID', key: 'entryId', width: 38 },
 ];
@@ -144,8 +143,9 @@ export async function attemptsReport(q: AttemptsQuery, all: boolean) {
   const [rows, [{ total }]] = await Promise.all([query, db.select({ total: count() }).from(checkinAttempts).where(where)]);
   const items = rows.map(({ t, name }) => ({
     attemptId: t.id, attemptedAt: formatInTimeZone(t.attemptedAt, r.tz), submittedOrderId: t.submittedOrderId,
+    submittedScanId: t.submittedScanId,
     result: t.status === 'ACCEPTED' ? 'ACCEPTED' : 'REJECTED', status: t.status, rejectionReason: t.rejectionReason,
-    eventStatusAtAttempt: t.eventStatusAtAttempt, eventDay: t.eventDay, counterId: t.counterIdentifierSnapshot,
+    eventStatusAtAttempt: t.eventStatusAtAttempt, eventId: t.eventId, counterId: t.counterIdentifierSnapshot,
     deviceId: t.deviceIdSnapshot, operator: t.operatorNameSnapshot, attendeeName: name, entryId: t.entryId,
   }));
   return { items, total };
@@ -173,20 +173,18 @@ export async function updateAttemptStatus(id: string, status: 'ACCEPTED' | 'NOT_
 export const consolidatedColumns: Column[] = [
   { header: 'Order ID', key: 'orderId' }, { header: 'Attendee Name', key: 'name', width: 26 }, { header: 'Company', key: 'company', width: 24 },
   { header: 'Registration Type', key: 'registrationType' }, { header: 'Meal Preference', key: 'mealPreference' }, { header: 'Contact No.', key: 'contactNo' }, { header: 'Email Id', key: 'email', width: 28 },
-  { header: 'Day 1 Entries', key: 'day1Entries' }, { header: 'Day 2 Entries', key: 'day2Entries' }, { header: 'Total Entries', key: 'totalEntries' },
+  { header: 'Total Entries', key: 'totalEntries' },
   { header: 'First Entry', key: 'firstEntryAt', width: 26 }, { header: 'Last Entry', key: 'lastEntryAt', width: 26 },
 ];
 
 export async function consolidatedReport(q: ConsolidatedQuery, all: boolean) {
   const r = await range(q);
-  const where = and(...entryConds({ eventDay: q.eventDay, orderId: q.orderId }, r));
+  const where = and(...entryConds({ eventId: q.eventId, orderId: q.orderId }, r));
   const total = sql<number>`count(*)::int`;
   const lastAt = sql<Date>`max(${entries.scannedAt})`;
   const sortCol = { orderId: attendees.orderId, name: attendees.name, totalEntries: total, lastEntryAt: lastAt }[q.sortBy];
   let query = db.select({
     a: attendees, totalEntries: total,
-    day1Entries: sql<number>`count(*) filter (where ${entries.eventDay} = 'DAY_1')::int`,
-    day2Entries: sql<number>`count(*) filter (where ${entries.eventDay} = 'DAY_2')::int`,
     firstEntryAt: sql<Date>`min(${entries.scannedAt})`, lastEntryAt: lastAt,
   }).from(entries).innerJoin(attendees, eq(attendees.id, entries.attendeeId)).where(where)
     .groupBy(attendees.id).orderBy(q.sortOrder === 'asc' ? asc(sortCol) : desc(sortCol), asc(attendees.orderId)).$dynamic();
@@ -196,7 +194,7 @@ export async function consolidatedReport(q: ConsolidatedQuery, all: boolean) {
   ]);
   const items = rows.map((x) => ({
     orderId: x.a.orderId, name: x.a.name, company: x.a.company, registrationType: x.a.registrationType, mealPreference: x.a.mealPreference, contactNo: x.a.contactNo, email: x.a.email,
-    day1Entries: x.day1Entries, day2Entries: x.day2Entries, totalEntries: x.totalEntries,
+    totalEntries: x.totalEntries,
     firstEntryAt: formatInTimeZone(new Date(x.firstEntryAt), r.tz), lastEntryAt: formatInTimeZone(new Date(x.lastEntryAt), r.tz),
   }));
   return { items, total: n };
@@ -206,48 +204,44 @@ export async function consolidatedReport(q: ConsolidatedQuery, all: boolean) {
 export const counterColumns: Column[] = [
   { header: 'Counter ID', key: 'counterId' }, { header: 'Device ID', key: 'deviceId' }, { header: 'Operator', key: 'operator', width: 22 },
   { header: 'Enabled', key: 'isEnabled' }, { header: 'Live Status', key: 'liveStatus' },
-  { header: 'Entries', key: 'entries' }, { header: 'Day 1 Entries', key: 'day1Entries' }, { header: 'Day 2 Entries', key: 'day2Entries' },
+  { header: 'Entries', key: 'entries' },
   { header: 'Unique Attendees', key: 'uniqueAttendees' }, { header: 'Last Entry At', key: 'lastEntryAt', width: 26 },
 ];
 
-export async function counterReportRows(q: Pick<GroupQuery, 'eventDay'> & { from?: string; to?: string }, _unused: object = {}) {
+export async function counterReportRows(q: Pick<GroupQuery, 'eventId'> & { from?: string; to?: string }, _unused: object = {}) {
   void _unused;
   const r = await range(q);
-  const join = and(eq(entries.counterId, counters.id), ...entryConds({ eventDay: q.eventDay }, r));
+  const join = and(eq(entries.counterId, counters.id), ...entryConds({ eventId: q.eventId }, r));
   const rows = await db.select({
     c: counters, entries: sql<number>`count(${entries.id})::int`,
-    day1Entries: sql<number>`count(${entries.id}) filter (where ${entries.eventDay} = 'DAY_1')::int`,
-    day2Entries: sql<number>`count(${entries.id}) filter (where ${entries.eventDay} = 'DAY_2')::int`,
     uniqueAttendees: sql<number>`count(distinct ${entries.attendeeId})::int`,
     lastEntryAt: sql<Date | null>`max(${entries.scannedAt})`,
   }).from(counters).leftJoin(entries, join).groupBy(counters.id).orderBy(asc(counters.counterId));
   const rejected = await db.select({ counterId: checkinAttempts.counterId, n: count() }).from(checkinAttempts)
-    .where(and(ne(checkinAttempts.status, 'ACCEPTED'), ...attemptConds({ eventDay: q.eventDay }, r))).groupBy(checkinAttempts.counterId);
+    .where(and(ne(checkinAttempts.status, 'ACCEPTED'), ...attemptConds({ eventId: q.eventId }, r))).groupBy(checkinAttempts.counterId);
   const rejMap = new Map(rejected.map((x) => [x.counterId, x.n]));
   return rows.map((x) => ({
     id: x.c.id, counterId: x.c.counterId, deviceId: x.c.deviceId, operator: x.c.assignedOperator,
-    isEnabled: x.c.isEnabled, liveStatus: x.c.liveStatus, entries: x.entries, day1Entries: x.day1Entries, day2Entries: x.day2Entries,
+    isEnabled: x.c.isEnabled, liveStatus: x.c.liveStatus, entries: x.entries,
     uniqueAttendees: x.uniqueAttendees, rejectedAttempts: rejMap.get(x.c.id) ?? 0,
     lastEntryAt: x.lastEntryAt ? formatInTimeZone(new Date(x.lastEntryAt), r.tz) : null,
   }));
 }
 
 export const operatorColumns: Column[] = [
-  { header: 'Operator', key: 'operator', width: 24 }, { header: 'Entries', key: 'entries' }, { header: 'Day 1 Entries', key: 'day1Entries' },
-  { header: 'Day 2 Entries', key: 'day2Entries' }, { header: 'Unique Attendees', key: 'uniqueAttendees' }, { header: 'Counters Used', key: 'countersUsed' },
+  { header: 'Operator', key: 'operator', width: 24 }, { header: 'Entries', key: 'entries' },
+  { header: 'Unique Attendees', key: 'uniqueAttendees' }, { header: 'Counters Used', key: 'countersUsed' },
   { header: 'First Entry At', key: 'firstEntryAt', width: 26 }, { header: 'Last Entry At', key: 'lastEntryAt', width: 26 },
 ];
 
-export async function operatorReportRows(q: Pick<GroupQuery, 'eventDay' | 'from' | 'to'>) {
+export async function operatorReportRows(q: Pick<GroupQuery, 'eventId' | 'from' | 'to'>) {
   const r = await range(q);
   const rows = await db.select({
     operator: entries.operatorNameSnapshot, entries: sql<number>`count(*)::int`,
-    day1Entries: sql<number>`count(*) filter (where ${entries.eventDay} = 'DAY_1')::int`,
-    day2Entries: sql<number>`count(*) filter (where ${entries.eventDay} = 'DAY_2')::int`,
     uniqueAttendees: sql<number>`count(distinct ${entries.attendeeId})::int`,
     countersUsed: sql<number>`count(distinct ${entries.counterIdentifierSnapshot})::int`,
     firstEntryAt: sql<Date>`min(${entries.scannedAt})`, lastEntryAt: sql<Date>`max(${entries.scannedAt})`,
-  }).from(entries).where(and(...entryConds({ eventDay: q.eventDay }, r))).groupBy(entries.operatorNameSnapshot).orderBy(asc(entries.operatorNameSnapshot));
+  }).from(entries).where(and(...entryConds({ eventId: q.eventId }, r))).groupBy(entries.operatorNameSnapshot).orderBy(asc(entries.operatorNameSnapshot));
   return rows.map((x) => ({ ...x, firstEntryAt: formatInTimeZone(new Date(x.firstEntryAt), r.tz), lastEntryAt: formatInTimeZone(new Date(x.lastEntryAt), r.tz) }));
 }
 

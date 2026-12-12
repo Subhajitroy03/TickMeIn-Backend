@@ -4,23 +4,23 @@ import path from 'node:path';
 import { chai, afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { app } from '../src/app';
-import { COUNTER_PW, DAY1, HEADER, makeAttendee, makeCounter, makeXlsx, pinClock, resetDb, seedEvent, unpinClock } from './helpers';
+import { COUNTER_PW, SCAN_EARLY, HEADER, makeAttendee, makeCounter, makeXlsx, pinClock, resetDb, seedEvent, unpinClock } from './helpers';
 
 interface PItem { name: string; event?: { listen: string; script: { exec: string[] } }[]; request: {
   method: string; auth: { type: string; bearer?: { value: string }[] };
   url: { path: string[]; query?: { key: string; value: string; disabled?: boolean }[] };
   body?: { mode: string; raw?: string } } }
-const collection = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../postman/KRATU-Backend.postman_collection.json'), 'utf8'));
+const collection = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../postman/Tickmein-Backend.postman_collection.json'), 'utf8'));
 const items: PItem[] = collection.item.flatMap((f: { item: PItem[] }) => f.item);
 
 const vars: Record<string, string> = Object.fromEntries(collection.variable.map((v: { key: string; value: string }) => [v.key, v.value]));
-Object.assign(vars, { baseUrl: '', adminEmail: 'admin@kratu.test', adminPassword: 'AdminPass#12345', counterLoginId: 'COUNTER_LOGIN_01', counterPassword: COUNTER_PW });
+Object.assign(vars, { baseUrl: '', adminEmail: 'admin@checkmein.test', adminPassword: 'AdminPass#12345', counterLoginId: 'COUNTER_LOGIN_01', counterPassword: COUNTER_PW });
 const sub = (s: string) => s.replace(/\{\{([^}]+)\}\}/g, (_m, k: string) => (k === '$guid' ? crypto.randomUUID() : (vars[k] ?? '')));
 
 beforeAll(async () => {
-  await resetDb(); pinClock(DAY1); await seedEvent('INACTIVE');
+  await resetDb(); pinClock(SCAN_EARLY); await seedEvent('INACTIVE');
   await makeCounter(1);
-  for (let i = 1; i <= 3; i++) await makeAttendee(`KRATU-0000${i}`);
+  for (let i = 1; i <= 3; i++) await makeAttendee(`EVENT-0000${i}`);
 });
 afterAll(() => unpinClock());
 
@@ -34,7 +34,7 @@ describe('Postman collection', () => {
       let req = (request(app) as unknown as Record<string, (u: string) => request.Test>)[r.method.toLowerCase()](url);
       if (r.auth.type === 'bearer') req = req.set('Authorization', `Bearer ${sub(r.auth.bearer![0].value)}`);
       if (r.body?.mode === 'raw') req = req.set('Content-Type', 'application/json').send(sub(r.body.raw!));
-      if (r.body?.mode === 'formdata') req = req.attach('file', await makeXlsx([HEADER, ['KRATU-70001', 'Import One', 'Co', '0001', 'VIP', 'one@example.com'], ['KRATU-70002', 'Import Two']]),
+      if (r.body?.mode === 'formdata') req = req.attach('file', await makeXlsx([HEADER, ['EVENT-70001', 'Import One', 'Co', '0001', 'VIP', 'one@example.com'], ['EVENT-70002', 'Import Two']]),
         { filename: 'a.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
       if (/csv|xlsx/.test(q)) req = req.buffer(true).parse((res, cb) => { const ch: Buffer[] = []; res.on('data', (c: Buffer) => ch.push(c)); res.on('end', () => cb(null, Buffer.concat(ch))); });
 

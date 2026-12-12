@@ -60,6 +60,7 @@ Validation errors are `422 VALIDATION_ERROR` and include an `error.details` list
 | `attendees:generate_ids` | Generate/reserve IDs and void a reserved ID. |
 | `attendees:import` | Preview/confirm imports and read import history (`GET /admin/events/{eventId}/attendees/import/history`). |
 | `attendees:export` | Download the event-scoped dynamic attendee export. |
+| `attendees:mail` | Create, preview, test, pause, resume, and send bulk email campaigns (see [bulk-mail.md](./bulk-mail.md)). |
 
 Event selection and counter assignment use `events:*` and `counters:*` permissions. See [role and permission management](./roles-permissions.md) for role APIs and permission assignment.
 
@@ -156,7 +157,7 @@ Order ID settings:
 The outer request may update only one setting, but when sending `orderIdConfig`, send the complete object: omitted nested properties are filled with defaults and the new object replaces the prior generator configuration.
 This format is used automatically when attendee creation or import omits `orderId`; the batch-generation endpoint below is only needed when admins want to reserve IDs ahead of time.
 
-`codeFormat` is `BARCODE` or `QR`. This currently saves the preference only; it does not produce an image or ticket and does not alter scanner behavior.
+`codeFormat` is `BARCODE` or `QR`. This preference is also included on event objects returned by `/admin/events*` and on `event.codeFormat` in `/counters/me` and `/auth/counter/me`; it does not generate code images on the server.
 
 Excel alias arrays contain up to 30 non-empty strings, each up to 120 characters. Updating fixed Order ID/Name aliases changes `attendeeSchemaVersion`; changing only Order ID generation or `codeFormat` does not.
 
@@ -272,8 +273,8 @@ GET /api/v1/admin/events/{eventId}/attendees?includeArchived=true
 Permission: `attendees:view`. Optional query parameters:
 
 - `page` (1-based, default 1), `pageSize` (1–100, default 25);
-- `q` searches Order ID, Name, and contact number;
-- `orderId`, `name`, `contactNo`, `registrationType` are individual text filters;
+- `q` searches Order ID, Scan ID, Name, and contact number;
+- `orderId`, `scanId`, `name`, `contactNo`, `registrationType` are individual text filters;
 - `includeArchived`: `true` includes archived attendees; defaults to `false` (only the literal `true` or `false` is accepted);
 - `sortBy`: `orderId`, `name`, `company`, `registrationType`, `createdAt` (default `createdAt`);
 - `sortOrder`: `asc` or `desc` (default `desc`).
@@ -406,7 +407,7 @@ Content-Type: application/json
 { "importId": "preview-uuid", "confirm": true }
 ```
 
-Confirmation checks the preview belongs to this event, is not expired, and has the current `attendeeSchemaVersion`. Row-level invalid rows, duplicates, and IDs already assigned/void are reported as failed or skipped; they do not prevent other valid rows from importing. Missing IDs are generated from the event's current configuration. ID assignment and attendee insertion happen in one database transaction. If an unexpected database error occurs, the transaction rolls back the confirmation rather than leaving partial registry claims or attendee rows. The response reports `imported`, `importedRows` (`rowNumber`, `name`, and assigned `orderId` for each created attendee), `skipped`, `failed`, `errors`, `skippedRows`, and `alreadyConfirmed`. A retry after successful confirmation is idempotent and returns the same assigned IDs with `alreadyConfirmed: true`.
+Confirmation checks the preview belongs to this event, is not expired, and has the current `attendeeSchemaVersion`. Row-level invalid rows, duplicates, and IDs already assigned/void are reported as failed or skipped; they do not prevent other valid rows from importing. Missing IDs are generated from the event's current configuration. ID assignment and attendee insertion happen in one database transaction. If an unexpected database error occurs, the transaction rolls back the confirmation rather than leaving partial registry claims or attendee rows. The response reports `imported`, `importedRows` (`rowNumber`, `name`, `orderId`, and `scanId` for each created attendee), `skipped`, `failed`, `errors`, `skippedRows`, and `alreadyConfirmed`. A retry after successful confirmation is idempotent and returns the same assigned IDs with `alreadyConfirmed: true`.
 
 Errors to handle:
 
@@ -485,7 +486,7 @@ The legacy export includes `Scan ID` alongside `Order ID`; keep the two values d
 1. Load admin profile/permissions; select an event using the event API.
 2. Load that event's attendee config and active fields.
 3. Render the Name input and active dynamic fields in `displayOrder`; do not ask for an Order ID in the normal add form. Submit without `orderId`, then display the returned generated ID with a copy action. If external IDs are needed, expose that as an explicit advanced option.
-4. Do not require an Order ID column in import templates. Preview files with or without that column, then confirm with the returned `importId`. After confirmation, display the response's `importedRows` mapping (`rowNumber`, `name`, `orderId`) so admins can share or export the generated IDs.
+4. Do not require an Order ID column in import templates. Preview files with or without that column, then confirm with the returned `importId`. After confirmation, display the response's `importedRows` mapping (`rowNumber`, `name`, `orderId`, `scanId`) so admins can share, preview, or export the generated IDs.
 5. After field/config changes, reload config and fields. Invalidate any outstanding import preview if the API reports a stale schema.
 6. On attendee deletion, describe the operation as archive. Offer attendee restore only when `attendees:restore` is granted. Offer field restoration to admins with `attendees:manage_fields`; restore may fail if the current schema is incompatible with stored data.
 7. When creating or moving a counter, persist its event assignment and handle active-session conflicts.

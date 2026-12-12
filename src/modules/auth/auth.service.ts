@@ -123,6 +123,7 @@ export async function counterProfile(counter: Counter, session: CounterSession) 
   void _l; void _a;
   return { counter: safe, session: sessionInfo(session), event: {
     id: event.id, eventName: event.eventName, eventDate: event.eventDate, status: event.status, timezone: event.timezone,
+    codeFormat: event.codeFormat,
   } };
 }
 

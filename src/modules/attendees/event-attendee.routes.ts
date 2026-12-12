@@ -8,6 +8,7 @@ import { eventAttendeeExport } from './attendee-export.controller';
 import * as c from './attendee-config.controller';
 import * as s from './attendee-config.schemas';
 import { eventAuditHistory } from './event-audit.controller';
+import { mailRoutes } from '../mail/mail.routes';
 
 export const eventAttendeeRoutes = Router({ mergeParams: true });
 eventAttendeeRoutes.use(adminOnly);
@@ -30,6 +31,7 @@ eventAttendeeRoutes.post('/attendee-fields/:fieldId/archive', requirePermission(
 eventAttendeeRoutes.post('/attendee-fields/:fieldId/restore', requirePermission('attendees', 'manage_fields'),
   validate({ params: s.eventIdParam.merge(s.fieldIdParam) }), c.restoreField);
 
+eventAttendeeRoutes.use('/mail', mailRoutes);
 eventAttendeeRoutes.get('/audit', requirePermission('attendees', 'view'),
   validate({ params: s.eventIdParam, query: s.auditHistoryQuery }), eventAuditHistory);
 eventAttendeeRoutes.get('/attendees/export', requirePermission('attendees', 'export'),

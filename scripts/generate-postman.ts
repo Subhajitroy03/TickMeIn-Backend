@@ -78,6 +78,7 @@ const collection = {
     { key: 'idempotencyKey', value: '' }, { key: 'lastIdempotencyKey', value: '' },
     { key: 'attendeeViewPermissionId', value: '' }, { key: 'accessRoleId', value: '' },
     { key: 'accessUserId', value: '' }, { key: 'userAdminToken', value: '' },
+    { key: 'mailCampaignId', value: '' },
   ],
   item: [
     folder('Health', 'Unauthenticated liveness checks.', [
@@ -265,6 +266,30 @@ const collection = {
       { name: 'Counter-wise report', method: 'GET', path: 'api/v1/reports/counters', auth: 'admin', query: [['eventId', '', true], ['format', 'json']] },
       { name: 'Operator-wise report', method: 'GET', path: 'api/v1/reports/operators', auth: 'admin', query: [['eventId', '', true], ['format', 'json']] },
       { name: 'Recent activity', method: 'GET', path: 'api/v1/reports/recent', auth: 'admin', query: [['limit', '25']] },
+    ]),
+
+    folder('Admin / Event mail', 'Persistent bulk email campaigns with personalized templates, QR/barcode PNG attachments, and PostgreSQL-backed quota/rate limits.', [
+      { name: 'Check mail readiness', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/mail/readiness', auth: 'admin' },
+      { name: 'List mail template variables', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/mail/variables', auth: 'admin' },
+      { name: 'Preview mail template', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/mail/preview', auth: 'admin',
+        body: { subject: 'Your Event Pass', htmlBody: '<p>Hello attendee, your pass is attached.</p>' } },
+      { name: 'Send test email', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/mail/test', auth: 'admin', expect: [200, 503],
+        body: { toEmail: 'test-recipient@example.com', subject: 'Test Pass', htmlBody: '<p>Test email body.</p>' } },
+      { name: 'Create email campaign', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns', auth: 'admin', expect: [201],
+        body: { name: 'Postman Mail Campaign', subject: 'Welcome to the Event', htmlBody: '<p>Welcome! Your pass is attached.</p>', audience: { mode: 'ALL' }, confirmExcludeInvalid: true },
+        test: [json, setVar('mailCampaignId', 'body.data.id')] },
+      { name: 'List email campaigns', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns', auth: 'admin',
+        query: [['page', '1'], ['pageSize', '25']] },
+      { name: 'Get email campaign', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns/{{mailCampaignId}}', auth: 'admin' },
+      { name: 'List campaign recipients', method: 'GET', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns/{{mailCampaignId}}/recipients', auth: 'admin',
+        query: [['page', '1'], ['pageSize', '25']] },
+      { name: 'Start email campaign', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns/{{mailCampaignId}}/start', auth: 'admin', expect: [200, 409, 503] },
+      { name: 'Process campaign batch', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns/{{mailCampaignId}}/process', auth: 'admin', expect: [200, 409, 503],
+        body: { batchSize: 10 } },
+      { name: 'Pause email campaign', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns/{{mailCampaignId}}/pause', auth: 'admin', expect: [200, 409] },
+      { name: 'Resume email campaign', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns/{{mailCampaignId}}/resume', auth: 'admin', expect: [200, 409, 503] },
+      { name: 'Retry failed recipients', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns/{{mailCampaignId}}/retry', auth: 'admin', expect: [200, 409] },
+      { name: 'Cancel email campaign', method: 'POST', path: 'api/v1/admin/events/{{eventId}}/mail/campaigns/{{mailCampaignId}}/cancel', auth: 'admin', expect: [200, 409] },
     ]),
   ],
 };

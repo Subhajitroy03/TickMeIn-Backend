@@ -191,6 +191,7 @@ describe('counter login / logout / sessions', () => {
       const r = await asAdmin(t).get(url);
       expect(r.status).toBe(200);
       expect(r.body.data.counter.counterId).toBe('COUNTER_01');
+      expect(r.body.data.event.codeFormat).toBe('BARCODE');
       expect(JSON.stringify(r.body)).not.toMatch(/password|\$2[aby]\$/i);
     }
   });

@@ -5,7 +5,11 @@ export const logger = pino({
   level: env.LOG_LEVEL,
   base: { service: 'tickmein-backend' },
   redact: {
-    paths: ['req.headers.authorization', '*.password', '*.passwordHash', '*.password_hash', 'password', 'token'],
+    paths: [
+      'req.headers.authorization',
+      '*.password', '*.passwordHash', '*.password_hash', 'password', 'token',
+      '*.pass', '*.smtpPass', 'smtpPass', 'SMTP_PASS', 'auth.pass',
+    ],
     censor: '[REDACTED]',
   },
 });

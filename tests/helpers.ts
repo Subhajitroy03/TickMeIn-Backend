@@ -23,7 +23,7 @@ export const unpinClock = () => setClock(null);
 export const moveClock = pinClock;
 
 export async function resetDb() {
-  await db.execute(sql`TRUNCATE checkin_attempts, entries, counter_sessions, counters, admin_users, roles, attendees, events, import_previews RESTART IDENTITY CASCADE`);
+  await db.execute(sql`TRUNCATE email_rate_limit_events, email_quota_reservations, email_daily_quotas, email_campaign_recipients, email_campaigns, checkin_attempts, entries, counter_sessions, counters, admin_users, roles, attendees, events, import_previews RESTART IDENTITY CASCADE`);
 }
 
 export async function seedEvent(status: 'ACTIVE' | 'INACTIVE' = 'INACTIVE') {

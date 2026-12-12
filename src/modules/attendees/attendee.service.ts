@@ -62,7 +62,7 @@ function dynamicSortExpression(field: AttendeeFieldDefinition) {
 }
 
 export async function listAttendees(q: {
-  page: number; pageSize: number; q?: string; orderId?: string; name?: string; contactNo?: string; registrationType?: string;
+  page: number; pageSize: number; q?: string; orderId?: string; scanId?: string; name?: string; contactNo?: string; registrationType?: string;
   sortBy?: 'orderId' | 'name' | 'company' | 'registrationType' | 'createdAt'; includeArchived?: boolean;
   sortField?: string; fieldFilters?: string; sortOrder: 'asc' | 'desc';
 }, eventId?: string) {
@@ -70,10 +70,16 @@ export async function listAttendees(q: {
   const conds = [eq(attendees.eventId, resolvedEventId)];
   if (!q.includeArchived) conds.push(activeOnly);
   if (q.q) {
-    const search = or(ilike(attendees.orderId, like(q.q)), ilike(attendees.name, like(q.q)), ilike(attendees.contactNo, like(q.q)));
+    const search = or(
+      ilike(attendees.orderId, like(q.q)),
+      ilike(attendees.scanId, like(q.q)),
+      ilike(attendees.name, like(q.q)),
+      ilike(attendees.contactNo, like(q.q)),
+    );
     if (search) conds.push(search);
   }
   if (q.orderId) conds.push(ilike(attendees.orderId, like(q.orderId)));
+  if (q.scanId) conds.push(ilike(attendees.scanId, like(q.scanId)));
   if (q.name) conds.push(ilike(attendees.name, like(q.name)));
   if (q.contactNo) conds.push(ilike(attendees.contactNo, like(q.contactNo)));
   if (q.registrationType) conds.push(ilike(attendees.registrationType, like(q.registrationType)));

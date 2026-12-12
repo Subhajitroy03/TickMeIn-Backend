@@ -29,7 +29,7 @@ export async function getEvent(dbOrTx: DbOrTx = db): Promise<EventRow> {
 
 export const toEventDto = (e: EventRow) => ({
   id: e.id, eventName: e.eventName, eventDate: e.eventDate,
-  timezone: e.timezone, status: e.status, createdAt: e.createdAt, updatedAt: e.updatedAt,
+  timezone: e.timezone, status: e.status, codeFormat: e.codeFormat, createdAt: e.createdAt, updatedAt: e.updatedAt,
 });
 
 export async function createEvent(input: { eventName: string; eventDate: string; timezone: string }) {

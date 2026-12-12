@@ -155,8 +155,8 @@ const normalizeHeader = (value: string) => value.normalize('NFKC').toLowerCase()
     return worksheet;
   }
 
-  async function insertImportRows(tx: Tx, eventId: string, rows: ImportRowWithOrderId[]): Promise<Set<string>> {
-    const insertedOrderIds = new Set<string>();
+  async function insertImportRows(tx: Tx, eventId: string, rows: ImportRowWithOrderId[]): Promise<Map<string, string>> {
+    const insertedScanIds = new Map<string, string>();
     let pending = rows;
     for (let attempt = 0; pending.length > 0 && attempt < 10; attempt++) {
       const assignedIds = new Set<string>();
@@ -177,8 +177,8 @@ const normalizeHeader = (value: string) => value.normalize('NFKC').toLowerCase()
           company: row.company, contact_no: row.contactNo, registration_type: row.registrationType,
           email: row.email, meal_preference: row.mealPreference,
         },
-      }))).onConflictDoNothing().returning({ orderId: attendees.orderId });
-      inserted.forEach(({ orderId }) => insertedOrderIds.add(orderId));
+      }))).onConflictDoNothing().returning({ orderId: attendees.orderId, scanId: attendees.scanId });
+      inserted.forEach(({ orderId, scanId }) => insertedScanIds.set(orderId, scanId));
       const insertedThisAttempt = new Set(inserted.map(({ orderId }) => orderId));
       const missing = prepared.filter(({ row }) => !insertedThisAttempt.has(row.orderId));
       if (!missing.length) {
@@ -203,7 +203,7 @@ const normalizeHeader = (value: string) => value.normalize('NFKC').toLowerCase()
     if (pending.length) {
       throw new Error('Could not generate unique Scan IDs for imported attendees');
     }
-    return insertedOrderIds;
+    return insertedScanIds;
   }
 
   export async function previewEventImport(
@@ -476,7 +476,7 @@ export async function confirmImport(importId: string, expectedEventId?: string, 
     const rows = p.validRows as ImportRow[];
     const summary = p.summary as { totalRows: number; invalidRows: RowIssue[]; existingRows: { rowNumber: number; orderId: string; reason: string }[] };
     const insertedIds = new Set<string>();
-    const importedRows: { rowNumber: number; name: string; orderId: string }[] = [];
+    const importedRows: { rowNumber: number; name: string; orderId: string; scanId: string }[] = [];
     const skippedByRace: { rowNumber: number; orderId: string; name: string; reason: string }[] = [];
     for (let i = 0; i < rows.length; i += 500) {
       const chunk = rows.slice(i, i + 500);
@@ -508,10 +508,11 @@ export async function confirmImport(importId: string, expectedEventId?: string, 
         generatedRowNumbers.has(row.rowNumber) || claimed.has(row.orderId));
       if (claimable.length) {
         const inserted = await insertImportRows(tx, p.eventId!, claimable);
-        inserted.forEach((orderId) => insertedIds.add(orderId));
+        inserted.forEach((_, orderId) => insertedIds.add(orderId));
         for (const row of claimable) {
-          if (inserted.has(row.orderId)) importedRows.push({
-            rowNumber: row.rowNumber, name: row.name, orderId: row.orderId,
+          const scanId = inserted.get(row.orderId);
+          if (scanId) importedRows.push({
+            rowNumber: row.rowNumber, name: row.name, orderId: row.orderId, scanId,
           });
         }
       }

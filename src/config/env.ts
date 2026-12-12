@@ -1,7 +1,15 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { isValidTimezone } from '../utils/time';
 
 const num = (def: number) => z.coerce.number().int().positive().default(def);
+const boolFlag = (def: boolean) =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : typeof v === 'string' ? v.trim().toLowerCase() : v),
+    z.union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+      .transform((v) => v === true || v === 'true' || v === '1')
+      .default(def),
+  );
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -21,6 +29,23 @@ const envSchema = z.object({
   MAX_UPLOAD_MB: num(5),
   MAX_IMPORT_ROWS: num(5000),
   IMPORT_PREVIEW_TTL_MINUTES: num(60),
+  MAIL_DAILY_LIMIT: num(500),
+  MAIL_RATE_LIMIT_PER_MINUTE: num(60),
+  MAIL_BATCH_SIZE: num(10),
+  MAIL_MAX_RETRIES: num(3),
+  MAIL_MAX_CONNECTIONS: num(1),
+  MAIL_TIMEZONE: z.string().trim().refine(isValidTimezone, 'Unknown IANA timezone').default('Asia/Kolkata'),
+  MAIL_LEASE_SECONDS: num(45),
+  MAIL_INVOCATION_BUDGET_MS: num(20000),
+  SMTP_HOST: z.string().trim().default(''),
+  SMTP_PORT: num(587),
+  SMTP_SECURE: boolFlag(false),
+  SMTP_TLS_REJECT_UNAUTHORIZED: boolFlag(true),
+  SMTP_USER: z.string().trim().default(''),
+  SMTP_PASS: z.string().default(''),
+  SMTP_FROM_EMAIL: z.string().trim().default(''),
+  SMTP_FROM_NAME: z.string().trim().default('Tickmein'),
+  SMTP_REPLY_TO: z.string().trim().default(''),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   PORT: num(3000),
 });

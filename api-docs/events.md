@@ -23,6 +23,7 @@ Successful responses use the standard envelope:
     "eventDate": "2026-11-20",
     "timezone": "Asia/Kolkata",
     "status": "INACTIVE",
+    "codeFormat": "BARCODE",
     "createdAt": "2026-12-01T10:00:00.000Z",
     "updatedAt": "2026-12-01T10:00:00.000Z"
   }

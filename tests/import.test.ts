@@ -51,6 +51,8 @@ describe('Excel attendee import', () => {
     expect(c.body.data.importedRows[0]).toMatchObject({ rowNumber: 2, name: 'No Id' });
     expect(c.body.data.importedRows[1]).toMatchObject({ rowNumber: 3, name: 'Fine', orderId: 'OK-1' });
     expect(c.body.data.importedRows[0].orderId).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+    expect(c.body.data.importedRows[0].scanId).toMatch(/^[A-HJ-NP-Z2-9]{10}$/);
+    expect(c.body.data.importedRows[1].scanId).toMatch(/^[A-HJ-NP-Z2-9]{10}$/);
     expect(await count()).toBe(2);
   });
 

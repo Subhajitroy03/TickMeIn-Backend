@@ -19,6 +19,7 @@ const booleanQuery = z.union([z.boolean(), z.enum(['true', 'false'])])
 const attendeeListFilters = paginationSchema.extend({
   q: z.string().trim().max(100).optional(),
   orderId: z.string().trim().max(100).optional(),
+  scanId: z.string().trim().max(20).optional(),
   name: z.string().trim().max(255).optional(),
   contactNo: z.string().trim().max(50).optional(),
   registrationType: z.string().trim().max(100).optional(),

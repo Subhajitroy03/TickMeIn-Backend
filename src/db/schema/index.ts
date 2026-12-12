@@ -9,3 +9,4 @@ export * from './checkin-attempts';
 export * from './support';
 export * from './access-control';
 export * from './admin-users';
+export * from './mail';

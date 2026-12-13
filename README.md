@@ -83,7 +83,7 @@ Generate `JWT_SECRET`: `node -e "console.log(require('crypto').randomBytes(48).t
 | `DATABASE_URL` | yes | Neon **pooled** connection string |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` | yes | bcrypt hash from `npm run hash-password` |
 | `JWT_SECRET` | yes | ≥ 32 chars |
-| `FRONTEND_URL` | yes | comma-separated CORS allowlist; native requests with no `Origin` are allowed |
+| `FRONTEND_URL` | yes | comma-separated frontend URLs for the CORS allowlist (trailing slashes and paths are normalized to the origin); native requests with no `Origin` are allowed |
 | `NODE_ENV` | yes | `production` on Vercel |
 | `DB_DRIVER` | no | `neon` (default) or `pg` |
 | `DB_POOL_MAX` | no | maximum database connections per process; defaults to 5 for Neon and 10 for `pg` |

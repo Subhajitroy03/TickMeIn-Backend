@@ -59,7 +59,13 @@ if (!parsed.success) {
 
 export const env = {
   ...parsed.data,
-  corsOrigins: parsed.data.FRONTEND_URL.split(',').map((s) => s.trim()).filter(Boolean),
+  corsOrigins: parsed.data.FRONTEND_URL.split(',').map((s) => s.trim()).filter(Boolean).map((origin) => {
+    try {
+      return new URL(origin).origin;
+    } catch {
+      return origin;
+    }
+  }),
   isProd: parsed.data.NODE_ENV === 'production',
   isTest: parsed.data.NODE_ENV === 'test',
 };

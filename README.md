@@ -150,7 +150,7 @@ Rejections use `{ "success": false, "message": "…", "error": { "code": "<CODE>
 | Code | HTTP | Meaning |
 |---|---|---|
 | `INVALID_CODE` | 404 | Order ID not found (only evaluated when an event is active) |
-| `EVENT_INACTIVE` | 403 | Event not activated (no attendee lookup is performed) |
+| `EVENT_INACTIVE` | 403 | Event not activated (no scan or attendee/order ID lookup is permitted) |
 | `COUNTER_DISABLED` | 403 | Admin disabled the counter |
 | `COUNTER_INACTIVE` / `UNAUTHORIZED` | 401 | Session logged out / expired / revoked, or no valid token: the app should send the operator to the login screen |
 | `SERVER_ERROR` | 500 | Transaction failed; nothing was committed, retry with the **same** idempotency key |

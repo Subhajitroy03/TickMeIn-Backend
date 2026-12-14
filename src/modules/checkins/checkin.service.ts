@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, isNull } from 'drizzle-orm';
 import { db, type Tx } from '../../config/database';
 import {
   attendees, checkinAttempts, counterSessions, counters, entries, events,
@@ -108,7 +108,7 @@ async function runCheckin(tx: Tx, input: Input): Promise<CheckinOutcome> {
   const [counter] = await tx.select().from(counters).where(eq(counters.id, input.counterUuid)).for('share');
   const [session] = await tx.select().from(counterSessions).where(eq(counterSessions.id, input.sessionId)).for('share');
   const [event] = await tx.select().from(events)
-    .orderBy(sql`CASE WHEN ${events.status} = 'ACTIVE' THEN 0 ELSE 1 END`, desc(events.createdAt))
+    .where(eq(events.id, counter.eventId))
     .limit(1).for('share');
 
   const base = {
@@ -118,7 +118,7 @@ async function runCheckin(tx: Tx, input: Input): Promise<CheckinOutcome> {
   };
   const reject = async (status: RejectionStatus, extra: { reason?: string } = {}): Promise<CheckinOutcome> => {
     await recordAttempt(tx, {
-    ...base, status, rejectionReason: extra.reason ?? REJECTIONS[status].message,
+      ...base, status, rejectionReason: extra.reason ?? REJECTIONS[status].message,
       idempotencyKey: KEYED_STATUSES.has(status) ? input.idempotencyKey : null,
     });
     return { httpStatus: REJECTIONS[status].http, body: rejectionBody(status), replayed: false };
@@ -127,12 +127,12 @@ async function runCheckin(tx: Tx, input: Input): Promise<CheckinOutcome> {
   // 2-3. Counter still enabled and session still valid (re-verified under lock, after the middleware check).
   if (!counter.isEnabled) return reject('COUNTER_DISABLED');
   if (!session || session.counterId !== counter.id || session.status !== 'ACTIVE' || session.expiresAt <= now) return reject('COUNTER_INACTIVE');
-
-  // The active event is read under a shared lock; inactive => reject WITHOUT any attendee lookup.
-  if (!event || event.status !== 'ACTIVE') return reject('EVENT_INACTIVE');
-  if (counter.eventId !== event.id || session.eventId !== event.id) {
+  if (session.eventId !== counter.eventId) {
     return reject('COUNTER_INACTIVE', { reason: 'Counter is assigned to a different event' });
   }
+
+  // The counter's event is read under a shared lock; inactive => reject WITHOUT any attendee lookup.
+  if (!event || event.status !== 'ACTIVE') return reject('EVENT_INACTIVE');
 
   if (input.eventId && input.eventId !== session.eventId) return reject('INVALID_CODE');
   if (input.scanId.length !== 10) return reject('INVALID_CODE');
@@ -208,7 +208,14 @@ export async function lastAcceptedEntry(counterUuid: string) {
 }
 
 export async function listAttendeeOrderIds(eventId: string) {
-  return db.select({ orderId: attendees.orderId, scanId: attendees.scanId, name: attendees.name })
-    .from(attendees).where(and(eq(attendees.eventId, eventId), isNull(attendees.archivedAt)))
-    .orderBy(asc(attendees.orderId));
+  return db.transaction(async (tx) => {
+    const [event] = await tx.select({ id: events.id, status: events.status })
+      .from(events).where(eq(events.id, eventId)).limit(1).for('share');
+    if (!event || event.status !== 'ACTIVE') {
+      throw new AppError(403, 'EVENT_INACTIVE', REJECTIONS.EVENT_INACTIVE.message);
+    }
+    return tx.select({ orderId: attendees.orderId, scanId: attendees.scanId, name: attendees.name })
+      .from(attendees).where(and(eq(attendees.eventId, event.id), isNull(attendees.archivedAt)))
+      .orderBy(asc(attendees.orderId));
+  });
 }

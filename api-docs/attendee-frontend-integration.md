@@ -449,7 +449,7 @@ Normal scanning submits the attendee's `scanId` to `POST /api/v1/checkins` using
 { "scanId": "ABCDEFGH23", "idempotencyKey": "unique-retry-key" }
 ```
 
-`GET /api/v1/checkins/attendees` provides the counter's attendee lookup list with `orderId`, `scanId`, and `name`.
+`GET /api/v1/checkins/attendees` provides the counter's attendee lookup list with `orderId`, `scanId`, and `name`. It requires the counter's assigned event to be `ACTIVE` and otherwise returns `403 EVENT_INACTIVE` without querying attendees.
 
 For staff-assisted manual fallback, submit both the counter's event ID and the attendee Scan ID to `POST /api/v1/checkins/manual`:
 

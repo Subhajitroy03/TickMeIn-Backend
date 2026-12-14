@@ -57,6 +57,70 @@ describe('check-in rules', () => {
     expect(r.body.error.code).toBe('EVENT_INACTIVE');
   });
 
+  it('rejects manual check-ins and attendee order ID lookup while the event is inactive', async () => {
+    await setEventStatusDb('INACTIVE');
+
+    const manual = await api().post('/api/v1/checkins/manual')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ eventId: fixture.attendee.eventId, scanId: fixture.attendee.scanId, idempotencyKey: 'manual-inactive-001' });
+    expect(manual.status).toBe(403);
+    expect(manual.body).toEqual({ success: false, message: 'Event is currently inactive', error: { code: 'EVENT_INACTIVE' } });
+    const [attempt] = await db.select().from(checkinAttempts);
+    expect(attempt.status).toBe('EVENT_INACTIVE');
+    expect(attempt.attendeeId).toBeNull();
+    expect(attempt.submittedOrderId).toBeNull();
+    expect(attempt.eventId).toBe(fixture.attendee.eventId);
+    expect(attempt.eventStatusAtAttempt).toBe('INACTIVE');
+    expect(await entryCount()).toBe(0);
+
+    const lookup = await api().get('/api/v1/checkins/attendees')
+      .set('Authorization', `Bearer ${token}`);
+    expect(lookup.status).toBe(403);
+    expect(lookup.headers['cache-control']).toBe('no-store');
+    expect(lookup.body).toEqual({ success: false, message: 'Event is currently inactive', error: { code: 'EVENT_INACTIVE' } });
+  });
+
+  it('rejects scans, manual check-ins, and order ID lookup for an inactive event even when another event is active', async () => {
+    const [otherEvent] = await db.insert(events).values({
+      eventName: 'Active Other Event', eventDate: '2026-11-21', timezone: 'UTC', status: 'INACTIVE',
+    }).returning();
+    await makeCounter(2, { eventId: otherEvent.id });
+    const otherAttendee = await makeAttendee('OTHER-ACTIVE-1', { eventId: otherEvent.id });
+    const at = await adminToken();
+    await asAdmin(at).patch(`/api/v1/admin/events/${otherEvent.id}/status`).send({ status: 'ACTIVE' }).expect(200);
+    const otherToken = await loginToken(2);
+
+    const normalScan = await scan(token, fixture.attendee.scanId);
+    expect(normalScan.status).toBe(403);
+    expect(normalScan.body).toEqual({ success: false, message: 'Event is currently inactive', error: { code: 'EVENT_INACTIVE' } });
+
+    const manualScan = await api().post('/api/v1/checkins/manual')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ eventId: fixture.attendee.eventId, scanId: fixture.attendee.scanId, idempotencyKey: 'manual-other-active-1' });
+    expect(manualScan.status).toBe(403);
+    expect(manualScan.body.error.code).toBe('EVENT_INACTIVE');
+
+    const lookup = await api().get('/api/v1/checkins/attendees')
+      .set('Authorization', `Bearer ${token}`);
+    expect(lookup.status).toBe(403);
+    expect(lookup.body.error.code).toBe('EVENT_INACTIVE');
+
+    const attempts = await db.select().from(checkinAttempts);
+    expect(attempts).toHaveLength(2);
+    expect(attempts.every((a) => a.eventId === fixture.attendee.eventId && a.eventStatusAtAttempt === 'INACTIVE' && a.attendeeId === null && a.status === 'EVENT_INACTIVE')).toBe(true);
+    expect(await entryCount()).toBe(0);
+
+    // The active event's own counter remains unaffected.
+    const activeLookup = await api().get('/api/v1/checkins/attendees')
+      .set('Authorization', `Bearer ${otherToken}`);
+    expect(activeLookup.status).toBe(200);
+    expect(activeLookup.body.data).toHaveLength(1);
+    const activeScan = await api().post('/api/v1/checkins')
+      .set('Authorization', `Bearer ${otherToken}`)
+      .send({ scanId: otherAttendee.scanId, idempotencyKey: 'active-event-scan-1' });
+    expect(activeScan.status).toBe(201);
+  });
+
   it('accepts scans before and after the informational event date while the event is active', async () => {
     await api().post('/api/v1/auth/counter/logout').set('Authorization', `Bearer ${token}`).expect(200);
     for (const when of [BEFORE_EVENT, AFTER_EVENT]) {
@@ -194,6 +258,25 @@ describe('event activation concurrency', () => {
       expect(r.status).toBe(403);
       expect(r.body.error.code).toBe('EVENT_INACTIVE');
       expect(await entryCount()).toBe(0);
+    } finally { client.release(); await pool.end(); }
+  });
+
+  it('attendee order ID lookup waits for uncommitted deactivation and is then rejected', async () => {
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`UPDATE events SET status = 'INACTIVE'`);
+      let settled = false;
+      const pending = api().get('/api/v1/checkins/attendees')
+        .set('Authorization', `Bearer ${token}`)
+        .then((r) => { settled = true; return r; });
+      await new Promise((r) => setTimeout(r, 400));
+      expect(settled).toBe(false);
+      await client.query('COMMIT');
+      const r = await pending;
+      expect(r.status).toBe(403);
+      expect(r.body).toEqual({ success: false, message: 'Event is currently inactive', error: { code: 'EVENT_INACTIVE' } });
     } finally { client.release(); await pool.end(); }
   });
 

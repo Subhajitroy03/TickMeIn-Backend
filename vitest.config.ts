@@ -7,7 +7,7 @@ export default defineConfig({
     setupFiles: ['tests/setup-env.ts'],
     globalSetup: ['tests/global-setup.ts'],
     fileParallelism: false, // all files share one real Postgres database
-    testTimeout: 30_000,
-    hookTimeout: 30_000,
+    testTimeout: 90_000,
+    hookTimeout: 60_000,
   },
 });

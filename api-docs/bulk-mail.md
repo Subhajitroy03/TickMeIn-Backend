@@ -8,28 +8,26 @@ This document is the complete backend architecture overview and HTTP integration
 
 ## 1. System Architecture & How It Works
 
-The backend runs as a **stateless Express app on Vercel Serverless** (`maxDuration: 30s`) backed by **Neon PostgreSQL**. Because a single serverless request cannot loop through hundreds or thousands of SMTP calls without timing out, mass mailing uses a **PostgreSQL-backed Queue + Bounded Batch Processor**.
+The backend runs as a **stateless Express app on Vercel Serverless** (`maxDuration: 30s`) backed by **Neon PostgreSQL** and **Inngest** for durable, asynchronous background job execution. When an admin starts or resumes a campaign, the backend commits the campaign state and a **transactional outbox event** in PostgreSQL in a single atomic transaction, dispatches the event to Inngest, and returns immediately — the admin can close the browser completely while Inngest executes bounded batches reliably.
 
 ```text
-Admin Frontend                         Vercel Serverless (Express)                 PostgreSQL (Neon)                   SMTP Server
-──────────────                         ───────────────────────────                 ─────────────────                   ───────────
-1. Open Mail Tab  ──GET /readiness───▶ Check EMAIL field, attendees, quota ──────▶ email_daily_quotas
-                  ──GET /variables───▶ Load standard + event custom fields ──────▶ attendee_field_definitions
-2. Compose & Test ──POST /preview────▶ Sanitize HTML, substitute, PNG data URI
-                  ──POST /test───────▶ Render + attach PNG, reserve 1 quota ─────▶ email_daily_quotas ───────────────▶ Send 1 test
-3. Create         ──POST /campaigns──▶ Validate audience & placeholders
-                                       Snapshot attendees into queue ────────────▶ email_campaigns + recipients
-4. Start          ──POST /start──────▶ Verify quota > 0, set status=SENDING ─────▶ email_campaigns
-5. Batch Loop     ──POST /process────▶ Acquire campaign lock + recover leases
-   (repeat while                       Claim 1 PENDING row (SKIP LOCKED) ────────▶ email_campaign_recipients
-    hasMore=true)                      Reserve daily quota (<=500/day IST) ──────▶ email_daily_quotas
-                                       Reserve 60s rate limit (<=60/min) ────────▶ email_rate_limit_events
-                                       Generate QR/Barcode PNG (scanId only)
-                                       Send personalized email ──────────────────────────────────────────────────────▶ SMTP DATA
-                                       Save SENT / FAILED / PENDING / UNKNOWN ───▶ email_campaign_recipients
-6. Daily Limit Hit                     Stop immediately -> status=PAUSED_DAILY_LIMIT
-   (Next Day IST) ──POST /resume─────▶ Verify IST date reset (quota > 0) ────────▶ email_campaigns (SENDING)
-                  ──POST /process────▶ Continues ONLY from remaining PENDING rows (never resends SENT!)
+Admin Dashboard                     Express API (Vercel)            PostgreSQL (Neon)                 Inngest + SMTP
+───────────────                     ────────────────────            ─────────────────                 ──────────────
+1. Open Mail Tab  ──GET /readiness────────────────────────────────▶ email_daily_quotas + rate_limit
+                  ──GET /variables────────────────────────────────▶ attendee_field_definitions
+2. Compose & Test ──POST /preview───▶ Sanitize HTML, PNG data URI
+                  ──POST /test──────▶ Reserve quota + rate limit ─▶ email_daily_quotas ─────────────▶ Send 1 test email
+3. Create / Edit  ──POST/PUT /campaigns───────────────────────────▶ email_campaigns + recipients
+4. Start          ──POST /start─────▶ Tx: SENDING + outbox_events ─▶ outbox_events (PENDING)
+                                      Dispatch outbox ──────────────────────────────────────────────▶ mail/campaign.start.v1
+5. Background Run (Browser can close!)                              claim PENDING (SKIP LOCKED) ◀─────▶ mail/campaign.batch.v1
+                                                                    reserve quota (<=500/day IST)       (step: prepare ->
+                                                                    reserve 60s rate (<=60/min)          step: smtp-send ->
+                                                                    set smtpSubmittedAt fence            step: persist-outcome)
+                                                                    persist SENT/FAILED/UNKNOWN ◀─────▶ Gmail SMTP
+6. Poll Progress  ──GET /progress─────────────────────────────────▶ Live DB counts, quota, 60s usage
+7. Daily Limit    ────────────────────────────────────────────────▶ status=PAUSED_DAILY_LIMIT
+   (Next Day IST) ──POST /resume────▶ Tx: SENDING + outbox_events ─▶ mail/campaign.resume.v1 ─────────▶ Resumes PENDING only
 ```
 
 ### Core Design Guarantees
@@ -332,21 +330,32 @@ The frontend should display this summary to the admin and, once confirmed, re-se
 
 ---
 
-### 4.6 List Campaigns & Get Campaign Details
+### 4.6 Edit, List, Get Campaign Details & Live Progress
 ```http
-GET /api/v1/admin/events/:eventId/mail/campaigns?page=1&pageSize=25&status=PAUSED_DAILY_LIMIT
-GET /api/v1/admin/events/:eventId/mail/campaigns/:campaignId
+PUT  /api/v1/admin/events/:eventId/mail/campaigns/:campaignId
+GET  /api/v1/admin/events/:eventId/mail/campaigns?page=1&pageSize=25&status=PAUSED_DAILY_LIMIT
+GET  /api/v1/admin/events/:eventId/mail/campaigns/:campaignId
+GET  /api/v1/admin/events/:eventId/mail/campaigns/:campaignId/progress
 ```
-`GET /campaigns/:campaignId` returns the campaign object **plus** live `quota` status (`quotaDate`, `timezone`, `dailyLimit`, `acceptedToday`, `reservedToday`, `unknownToday`, `usedToday`, `remainingToday`, `rateLimitPerMinute`, `nextResetAt`).
+- `PUT /campaigns/:campaignId`: edits `name`, `subject`, `htmlBody`, `textBody`, `codeFormat`, `audience`, or `saveAsDraft` while the campaign is in `DRAFT` or `READY` status (`409 INVALID_CAMPAIGN_STATUS` otherwise).
+- `GET /campaigns/:campaignId` and `GET /campaigns/:campaignId/progress`: return PostgreSQL-authoritative recipient breakdown (`pending`, `processing`, `acceptedBySmtp`, `failed`, `skipped`, `unknown`), `outbox` delivery counts, `quota` status (`usedToday`, `remainingToday`, `rateLimitUsedInWindow`, `rateLimitRemainingInWindow`, `nextResetAt`), and campaign lifecycle timestamps (`createdAt`, `startedAt`, `pausedAt`, `lastProcessedAt`, `completedAt`, `cancelledAt`, `failedAt`).
 
 ---
 
-### 4.7 List Campaign Recipients (Paginated Log)
+### 4.7 List Campaign Recipients, Attempt History & UNKNOWN Resolution
 ```http
-GET /api/v1/admin/events/:eventId/mail/campaigns/:campaignId/recipients?page=1&pageSize=25&status=FAILED&q=alex
+GET  /api/v1/admin/events/:eventId/mail/campaigns/:campaignId/recipients?page=1&pageSize=25&status=FAILED&q=alex
+GET  /api/v1/admin/events/:eventId/mail/campaigns/:campaignId/recipients/:recipientId
+POST /api/v1/admin/events/:eventId/mail/campaigns/:campaignId/recipients/:recipientId/resolve
 ```
 - `status`: optional (`PENDING | PROCESSING | SENT | FAILED | SKIPPED | UNKNOWN`)
 - `q`: searches `recipientName`, `recipientEmail`, `orderId`, `scanId`
+- `GET .../recipients/:recipientId`: returns the recipient record plus `attemptHistory` (`email_send_attempts`) and `quotaReservations`.
+- `POST .../recipients/:recipientId/resolve`: resolves an `UNKNOWN` recipient after administrative verification:
+  - `{ "resolution": "MARK_SENT", "providerMessageId": "...", "note": "..." }` — transitions recipient to `SENT` and reservation to `ACCEPTED`.
+  - `{ "resolution": "MARK_FAILED", "releaseQuota": false, "note": "..." }` — transitions recipient to `FAILED`.
+  - `{ "resolution": "MARK_SKIPPED", "releaseQuota": false, "note": "..." }` — transitions recipient to `SKIPPED`.
+  - `{ "resolution": "REQUEUE", "confirmNotSent": true, "autoStart": false, "note": "..." }` — explicitly re-queues back to `PENDING` (and releases quota reservation) only when confirmed not sent.
 
 **Item shape:**
 ```json
@@ -406,6 +415,7 @@ GET /api/v1/admin/events/:eventId/mail/campaigns/:campaignId/recipients?page=1&p
        "acceptedToday": 500,
        "campaignAcceptedToday": 499,
        "testAcceptedToday": 1,
+       "usedToday": 500,
        "remainingToday": 0,
        "totalAccepted": 500,
        "totalPending": 500,
@@ -457,27 +467,20 @@ GET /api/v1/admin/events/:eventId/mail/campaigns/:campaignId/recipients?page=1&p
 4. Provide **Code Format** selector (`QR` / `BARCODE`, defaulting to event `codeFormat`), **Audience** selector (`All`, `Selected`, `Filtered`), **Preview** modal (`POST /mail/preview` using `codePreviewDataUri` & `html`), and **Send Test Email** (`POST /mail/test`).
 5. On **Create Campaign** (`POST /mail/campaigns`), catch `422 RECIPIENT_CONFIRMATION_REQUIRED`, display `error.details` (`totalSelected`, `validCount`, `missingEmailCount`, `invalidEmailCount`, `duplicateEmailCount`), and re-submit with `confirmExcludeInvalid: true` after explicit confirmation.
 
-### B. Campaign Monitor & Batch Driver
+### B. Campaign Monitor & Background Polling
+Once `POST /campaigns/:campaignId/start` (or `POST /campaigns/:campaignId/resume`) succeeds, the backend enqueues a transactional outbox event and triggers **Inngest** (`mail/campaign.start.v1` / `mail/campaign.resume.v1` → `mail/campaign.batch.v1`). **The admin can close the browser completely** — processing continues in the background on Vercel + Inngest.
+
+When the dashboard is open, simply poll `GET /campaigns/:campaignId/progress` (e.g., every 3–5 seconds while `status === 'SENDING'`):
+
 ```ts
-// Pseudocode for sequential Vercel-safe batch execution
-async function runCampaignLoop(eventId: string, campaignId: string, isCancelled: () => boolean) {
-  while (!isCancelled()) {
-    const res = await api.post(`/admin/events/${eventId}/mail/campaigns/${campaignId}/process`, { batchSize: 10 });
-    const data = res.data;
-    updateMonitorUI(data); // totalAccepted, totalPending, acceptedToday / dailyLimit, status
-
-    if (data.status === 'PAUSED_DAILY_LIMIT') {
-      showBanner('Daily sending limit reached. Resume manually when today\'s quota is available.');
-      break;
-    }
-    if (!data.hasMore || data.status !== 'SENDING') break;
-
-    if (data.rateLimited && data.retryAfterMs) {
-      await sleep(data.retryAfterMs);
-    }
-  }
+async function pollCampaignProgress(eventId: string, campaignId: string) {
+  const res = await api.get(`/admin/events/${eventId}/mail/campaigns/${campaignId}/progress`);
+  const data = res.data;
+  updateMonitorUI(data); // counts, quota, rateLimitUsedInWindow, timestamps
+  return data.status === 'SENDING'; // keep polling while SENDING
 }
 ```
+(`POST /campaigns/:campaignId/process` remains available as an optional synchronous batch trigger/fallback, and `POST /outbox/dispatch` / `POST /campaigns/:campaignId/reconcile` provide manual ops recovery.)
 - **Action Button Matrix:**
   - `DRAFT` / `READY`: **Start**, **Cancel**
   - `SENDING`: **Pause**, **Cancel** (plus automatic `/process` runner or manual **Process Next Batch** button)

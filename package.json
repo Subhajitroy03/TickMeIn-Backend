@@ -32,6 +32,7 @@
     "exceljs": "^4.4.0",
     "express": "^4.22.3",
     "helmet": "^8.3.0",
+    "inngest": "^4.27.0",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.5.0",
     "nodemailer": "^6.10.0",

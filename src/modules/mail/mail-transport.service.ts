@@ -34,6 +34,7 @@ export interface ClassifiedSmtpError {
   retryable: boolean;
   isRateLimited: boolean;
   isTlsError: boolean;
+  smtpResponseCode: number | null;
   message: string;
 }
 
@@ -45,14 +46,32 @@ export function setMailTransportOverride(factory: (() => MailTransportLike) | nu
   transportOverride = factory;
 }
 
+function parseSmtpFromConfig(): { email: string; name: string } {
+  const explicitEmail = env.SMTP_FROM_EMAIL.trim();
+  const explicitName = env.SMTP_FROM_NAME.trim();
+  if (explicitEmail) {
+    return { email: explicitEmail, name: explicitName };
+  }
+  const rawFrom = env.SMTP_FROM.trim();
+  if (rawFrom) {
+    const match = /^"?([^"<]*?)"?\s*<([^>]+)>$/.exec(rawFrom);
+    if (match) {
+      return { email: match[2].trim(), name: match[1].trim() || explicitName };
+    }
+    return { email: rawFrom, name: explicitName };
+  }
+  return { email: env.SMTP_USER.trim(), name: explicitName };
+}
+
 export function getSenderScope(): string {
-  const identity = (env.SMTP_FROM_EMAIL || env.SMTP_USER || 'default').trim().toLowerCase();
+  const identity = (parseSmtpFromConfig().email || env.SMTP_USER || 'default').trim().toLowerCase();
   return identity || 'default';
 }
 
 export function isSmtpConfigured(): boolean {
   if (transportOverride) return true;
-  return Boolean(env.SMTP_HOST && (env.SMTP_FROM_EMAIL || env.SMTP_USER));
+  const from = parseSmtpFromConfig();
+  return Boolean(env.SMTP_HOST && (from.email || env.SMTP_USER));
 }
 
 export function assertSmtpConfigured(): void {
@@ -62,8 +81,7 @@ export function assertSmtpConfigured(): void {
 }
 
 export function formatFromHeader(): string {
-  const email = (env.SMTP_FROM_EMAIL || env.SMTP_USER).trim();
-  const name = env.SMTP_FROM_NAME.trim();
+  const { email, name } = parseSmtpFromConfig();
   if (!name) return email;
   const safeName = name.replace(/["\r\n]/g, '');
   return `"${safeName}" <${email}>`;
@@ -106,6 +124,7 @@ export function classifySmtpError(err: unknown): ClassifiedSmtpError {
   };
   const code = (e.code ?? '').toUpperCase();
   const responseCode = typeof e.responseCode === 'number' ? e.responseCode : 0;
+  const smtpResponseCode = responseCode > 0 ? responseCode : null;
   const command = (e.command ?? '').toUpperCase();
   const rawMessage = typeof e.message === 'string' && e.message.trim() ? e.message.trim() : 'SMTP submission failed';
   // Never surface credentials in error strings
@@ -124,6 +143,7 @@ export function classifySmtpError(err: unknown): ClassifiedSmtpError {
       retryable: false,
       isRateLimited: false,
       isTlsError: true,
+      smtpResponseCode,
       message,
     };
   }
@@ -139,6 +159,7 @@ export function classifySmtpError(err: unknown): ClassifiedSmtpError {
       retryable: false,
       isRateLimited: false,
       isTlsError: false,
+      smtpResponseCode,
       message,
     };
   }
@@ -149,20 +170,26 @@ export function classifySmtpError(err: unknown): ClassifiedSmtpError {
       retryable: true,
       isRateLimited: true,
       isTlsError: false,
+      smtpResponseCode,
       message,
     };
   }
 
-  // Connection loss or timeout after DATA submission is ambiguous (SMTP server may have accepted it).
+  // Connection loss or timeout after DATA submission (or ambiguous socket drop with no pre-DATA command) may mean SMTP already accepted the message.
+  const isSocketDrop = code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'EPIPE' || code === 'ESOCKET';
+  const isPreDataCommand = command === 'CONN' || command === 'GREETING' || command === 'EHLO' || command === 'HELO'
+    || command === 'STARTTLS' || command === 'AUTH' || command === 'MAIL' || command === 'RCPT';
   if (
     e.afterSubmission === true
-    || ((command === 'DATA' || command === 'DATA_DONE') && (code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'EPIPE' || code === 'ESOCKET'))
+    || ((command === 'DATA' || command === 'DATA_DONE') && isSocketDrop)
+    || (!command && isSocketDrop && !/connect|greeting|ehlo|helo|starttls|auth/i.test(message))
   ) {
     return {
       failureType: 'UNKNOWN',
       retryable: false,
       isRateLimited: false,
       isTlsError: false,
+      smtpResponseCode,
       message,
     };
   }
@@ -173,18 +200,17 @@ export function classifySmtpError(err: unknown): ClassifiedSmtpError {
       retryable: false,
       isRateLimited: false,
       isTlsError: false,
+      smtpResponseCode,
       message,
     };
   }
 
   if (
     (responseCode >= 400 && responseCode < 500)
-    || code === 'ETIMEDOUT'
-    || code === 'ECONNRESET'
+    || (isSocketDrop && (isPreDataCommand || /connect|greeting/i.test(message)))
     || code === 'ECONNREFUSED'
     || code === 'EHOSTUNREACH'
     || code === 'ENOTFOUND'
-    || code === 'ESOCKET'
     || code === 'EAI_AGAIN'
   ) {
     return {
@@ -192,6 +218,7 @@ export function classifySmtpError(err: unknown): ClassifiedSmtpError {
       retryable: true,
       isRateLimited: false,
       isTlsError: false,
+      smtpResponseCode,
       message,
     };
   }
@@ -201,6 +228,7 @@ export function classifySmtpError(err: unknown): ClassifiedSmtpError {
     retryable: true,
     isRateLimited: false,
     isTlsError: false,
+    smtpResponseCode,
     message,
   };
 }

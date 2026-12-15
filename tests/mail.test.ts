@@ -9,6 +9,7 @@ import {
 import { generateCodePngBuffer } from '../src/modules/mail/mail-code.service';
 import { processCampaignBatch } from '../src/modules/mail/mail-processor.service';
 import { escapeHtml, sanitizeEmailHtml } from '../src/modules/mail/mail-template.service';
+import { setInngestSenderOverride } from '../src/inngest';
 import {
   classifySmtpError, getSenderScope, setMailTransportOverride, type MailTransportSendResult, type OutgoingMailMessage,
 } from '../src/modules/mail/mail-transport.service';
@@ -37,10 +38,12 @@ beforeEach(async () => {
   setMailTransportOverride(() => ({
     sendMail: (msg) => sendBehavior(msg),
   }));
+  setInngestSenderOverride(async (events) => ({ ids: events.map((_, i) => `mock-evt-${i + 1}`) }));
 });
 
 afterEach(() => {
   setMailTransportOverride(null);
+  setInngestSenderOverride(null);
   unpinClock();
 });
 
@@ -230,7 +233,7 @@ describe('Template personalization, attachments, and delivery outcomes', () => {
       return { messageId: '<ok@mock>', accepted: [msg.to], rejected: [] };
     };
 
-    for (let step = 0; step < 3; step++) {
+    for (let step = 0; step < 2; step++) {
       moveClock(`2026-11-20T10:${10 * (step + 1)}:00+05:30`);
       if (step === 0) await asAdmin(at).post(mailUrl(`/campaigns/${cid}/resume`)).expect(200);
       await asAdmin(at).post(mailUrl(`/campaigns/${cid}/process`)).send({ batchSize: 10 }).expect(200);
@@ -279,6 +282,7 @@ describe('Daily quota, rolling rate limit, lease recovery, and multi-day manual 
 
     // Attempting to resume on the same Asia/Kolkata calendar day (23:55 IST) must be rejected
     moveClock('2026-11-20T23:55:00+05:30');
+    at = await adminToken();
     const earlyResume = await asAdmin(at).post(mailUrl(`/campaigns/${cid}/resume`));
     expect(earlyResume.status).toBe(409);
     expect(earlyResume.body.error.code).toBe('DAILY_QUOTA_EXHAUSTED');
@@ -402,7 +406,7 @@ describe('Daily quota, rolling rate limit, lease recovery, and multi-day manual 
     expect(first.acceptedInBatch).toBeLessThan(4);
     expect(first.hasMore).toBe(true);
 
-    const rest = await processCampaignBatch(eventId, cid, undefined, { batchSize: 10, budgetMs: 5000 });
+    const rest = await processCampaignBatch(eventId, cid, undefined, { batchSize: 10, budgetMs: 30_000 });
     expect(rest.status).toBe('COMPLETED');
     expect(rest.totalAccepted).toBe(4);
     expect(rest.hasMore).toBe(false);

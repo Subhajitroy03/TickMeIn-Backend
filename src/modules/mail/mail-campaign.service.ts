@@ -1,11 +1,14 @@
-import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../config/database';
 import { env } from '../../config/env';
 import {
-  attendeeFieldDefinitions, attendees, emailCampaignRecipients, emailCampaigns, events,
+  attendeeFieldDefinitions, attendees, emailCampaignRecipients, emailCampaigns, emailQuotaReservations,
+  emailSendAttempts, events, outboxEvents,
   type Attendee, type AttendeeFieldDefinition, type EmailCampaign, type EmailCampaignStatus, type EmailRecipientStatus,
 } from '../../db/schema';
+import { MAIL_EVENT_NAMES } from '../../inngest/events';
+import { enqueueOutboxEvent, tryDispatchOutboxNow } from '../../inngest/outbox.service';
 import { AppError, conflict, notFound, unprocessable } from '../../utils/app-error';
 import { clock } from '../../utils/clock';
 import { offsetOf, pageResult } from '../../utils/pagination';
@@ -13,7 +16,10 @@ import { isFieldValueValid } from '../attendees/attendee-validation.service';
 import { recordEventAudit, type AdminActor } from '../attendees/event-audit.service';
 import { codeAttachmentFilename, generateCodeDataUri, generateCodePngBuffer, INLINE_CODE_CID } from './mail-code.service';
 import {
-  finalizeDailyQuotaSlot, getDailyQuotaStatus, reserveDailyQuotaSlot, reserveGlobalRateLimitSlot,
+  finalizeDailyQuotaSlot, finalizeDailyQuotaSlotInTx, getDailyQuotaStatus, getRollingRateLimitStatus,
+  markStaleRecipientReservationsUnknownInTx, reconcileExpiredQuotaReservations,
+  releaseStaleRecipientReservationsInTx, reserveDailyQuotaSlot, reserveGlobalRateLimitSlot,
+  resolveUnknownQuotaReservationInTx,
 } from './mail-quota.service';
 import {
   getEventTemplateVariables, htmlToPlainText, renderPersonalizedEmail, sanitizeEmailHtml, validateTemplatePlaceholders,
@@ -213,7 +219,11 @@ export function summarizeEligibility(res: AudienceEligibilityResult) {
 
 export async function getMailReadiness(eventId: string) {
   const eligibility = await evaluateAudienceEligibility(eventId, { mode: 'ALL' });
-  const quota = await getDailyQuotaStatus(getSenderScope(), env.MAIL_DAILY_LIMIT, env.MAIL_TIMEZONE);
+  const senderScope = getSenderScope();
+  const [quota, rateLimit] = await Promise.all([
+    getDailyQuotaStatus(senderScope, env.MAIL_DAILY_LIMIT, env.MAIL_TIMEZONE),
+    getRollingRateLimitStatus(senderScope, env.MAIL_RATE_LIMIT_PER_MINUTE),
+  ]);
   const smtpConfigured = isSmtpConfigured();
 
   let blockingCode: string | null = null;
@@ -248,6 +258,8 @@ export async function getMailReadiness(eventId: string) {
       usedToday: quota.usedToday,
       remainingToday: quota.remainingToday,
       rateLimitPerMinute: env.MAIL_RATE_LIMIT_PER_MINUTE,
+      rateLimitUsedInWindow: rateLimit.usedInWindow,
+      rateLimitRemainingInWindow: rateLimit.remainingInWindow,
       nextResetAt: quota.nextResetAt,
     },
   };
@@ -543,55 +555,7 @@ export async function createCampaign(
       createdBy: actor.identifier,
     }).returning();
 
-    const recipientRows = [
-      ...eligibility.eligible.map(({ attendee, email }) => ({
-        campaignId: created.id,
-        eventId,
-        attendeeId: attendee.id,
-        recipientEmail: email,
-        recipientName: attendee.name,
-        orderIdSnapshot: attendee.orderId,
-        scanIdSnapshot: attendee.scanId,
-        customValuesSnapshot: attendee.customValues ?? {},
-        status: 'PENDING' as EmailRecipientStatus,
-      })),
-      ...eligibility.missing.map(({ attendee, reason }) => ({
-        campaignId: created.id,
-        eventId,
-        attendeeId: attendee.id,
-        recipientEmail: null,
-        recipientName: attendee.name,
-        orderIdSnapshot: attendee.orderId,
-        scanIdSnapshot: attendee.scanId,
-        customValuesSnapshot: attendee.customValues ?? {},
-        status: 'SKIPPED' as EmailRecipientStatus,
-        lastError: reason,
-      })),
-      ...eligibility.invalid.map(({ attendee, email, reason }) => ({
-        campaignId: created.id,
-        eventId,
-        attendeeId: attendee.id,
-        recipientEmail: email.slice(0, 255),
-        recipientName: attendee.name,
-        orderIdSnapshot: attendee.orderId,
-        scanIdSnapshot: attendee.scanId,
-        customValuesSnapshot: attendee.customValues ?? {},
-        status: 'SKIPPED' as EmailRecipientStatus,
-        lastError: reason,
-      })),
-      ...eligibility.duplicate.map(({ attendee, email, reason }) => ({
-        campaignId: created.id,
-        eventId,
-        attendeeId: attendee.id,
-        recipientEmail: email.slice(0, 255),
-        recipientName: attendee.name,
-        orderIdSnapshot: attendee.orderId,
-        scanIdSnapshot: attendee.scanId,
-        customValuesSnapshot: attendee.customValues ?? {},
-        status: 'SKIPPED' as EmailRecipientStatus,
-        lastError: reason,
-      })),
-    ];
+    const recipientRows = buildRecipientInsertRows(created.id, eventId, eligibility);
 
     for (let i = 0; i < recipientRows.length; i += 500) {
       await tx.insert(emailCampaignRecipients).values(recipientRows.slice(i, i + 500));
@@ -633,14 +597,184 @@ export function toCampaignDto(c: EmailCampaign) {
     rateLimitPerMinute: c.rateLimitPerMinute,
     timezone: c.timezone,
     pauseReason: c.pauseReason,
+    dispatchGeneration: c.dispatchGeneration,
+    inngestRunId: c.inngestRunId,
     createdBy: c.createdBy,
     startedAt: c.startedAt,
     pausedAt: c.pausedAt,
     completedAt: c.completedAt,
+    cancelledAt: c.cancelledAt,
+    failedAt: c.failedAt,
     lastProcessedAt: c.lastProcessedAt,
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
   };
+}
+
+function buildRecipientInsertRows(
+  campaignId: string,
+  eventId: string,
+  eligibility: AudienceEligibilityResult,
+) {
+  return [
+    ...eligibility.eligible.map(({ attendee, email }) => ({
+      campaignId,
+      eventId,
+      attendeeId: attendee.id,
+      recipientEmail: email,
+      recipientName: attendee.name,
+      orderIdSnapshot: attendee.orderId,
+      scanIdSnapshot: attendee.scanId,
+      customValuesSnapshot: attendee.customValues ?? {},
+      status: 'PENDING' as EmailRecipientStatus,
+    })),
+    ...eligibility.missing.map(({ attendee, reason }) => ({
+      campaignId,
+      eventId,
+      attendeeId: attendee.id,
+      recipientEmail: null,
+      recipientName: attendee.name,
+      orderIdSnapshot: attendee.orderId,
+      scanIdSnapshot: attendee.scanId,
+      customValuesSnapshot: attendee.customValues ?? {},
+      status: 'SKIPPED' as EmailRecipientStatus,
+      lastError: reason,
+    })),
+    ...eligibility.invalid.map(({ attendee, email, reason }) => ({
+      campaignId,
+      eventId,
+      attendeeId: attendee.id,
+      recipientEmail: email.slice(0, 255),
+      recipientName: attendee.name,
+      orderIdSnapshot: attendee.orderId,
+      scanIdSnapshot: attendee.scanId,
+      customValuesSnapshot: attendee.customValues ?? {},
+      status: 'SKIPPED' as EmailRecipientStatus,
+      lastError: reason,
+    })),
+    ...eligibility.duplicate.map(({ attendee, email, reason }) => ({
+      campaignId,
+      eventId,
+      attendeeId: attendee.id,
+      recipientEmail: email.slice(0, 255),
+      recipientName: attendee.name,
+      orderIdSnapshot: attendee.orderId,
+      scanIdSnapshot: attendee.scanId,
+      customValuesSnapshot: attendee.customValues ?? {},
+      status: 'SKIPPED' as EmailRecipientStatus,
+      lastError: reason,
+    })),
+  ];
+}
+
+export async function updateCampaign(
+  eventId: string,
+  campaignId: string,
+  input: {
+    name?: string;
+    subject?: string;
+    htmlBody?: string;
+    textBody?: string;
+    codeFormat?: 'BARCODE' | 'QR';
+    audience?: AudienceFilter;
+    confirmExcludeInvalid: boolean;
+    saveAsDraft?: boolean;
+  },
+  actor: AdminActor,
+) {
+  const [existing] = await db.select().from(emailCampaigns)
+    .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
+    .limit(1);
+  if (!existing) throw notFound('Email campaign');
+
+  if (existing.status !== 'DRAFT' && existing.status !== 'READY') {
+    throw conflict(`Campaign in status ${existing.status} cannot be edited`, 'INVALID_CAMPAIGN_STATUS');
+  }
+
+  const nextSubject = input.subject ?? existing.subject;
+  const rawHtml = input.htmlBody ?? existing.htmlBody;
+  const { allowedKeys } = await getEventTemplateVariables(eventId);
+  validateTemplatePlaceholders(allowedKeys, {
+    subject: nextSubject,
+    htmlBody: rawHtml,
+    textBody: input.textBody ?? existing.textBody,
+  });
+
+  const sanitizedHtml = sanitizeEmailHtml(rawHtml);
+  if (!sanitizedHtml.trim()) {
+    throw unprocessable('Email HTML body is empty after sanitization', 'INVALID_EMAIL_TEMPLATE');
+  }
+  const nextTextBody = input.textBody !== undefined
+    ? (input.textBody.trim() ? input.textBody : htmlToPlainText(sanitizedHtml))
+    : (input.htmlBody !== undefined ? htmlToPlainText(sanitizedHtml) : existing.textBody);
+
+  let eligibility: AudienceEligibilityResult | null = null;
+  let summary: ReturnType<typeof summarizeEligibility> | null = null;
+  if (input.audience) {
+    eligibility = await evaluateAudienceEligibility(eventId, input.audience);
+    summary = summarizeEligibility(eligibility);
+    if (!eligibility.hasEmailField) {
+      throw unprocessable('Attendees table has no email field or email addresses configured for this event.', 'EMAIL_FIELD_REQUIRED', summary);
+    }
+    if (eligibility.totalSelected === 0 || eligibility.eligibleCount === 0) {
+      throw unprocessable('No eligible recipients with valid email addresses were found.', 'NO_ELIGIBLE_RECIPIENTS', summary);
+    }
+    if (eligibility.excludedCount > 0 && !input.confirmExcludeInvalid) {
+      throw unprocessable(
+        'Some selected attendees have missing, invalid, or duplicate email addresses. Confirm exclusion before updating this campaign.',
+        'RECIPIENT_CONFIRMATION_REQUIRED',
+        summary,
+      );
+    }
+  }
+
+  const nextStatus: EmailCampaignStatus = input.saveAsDraft === undefined
+    ? existing.status
+    : (input.saveAsDraft ? 'DRAFT' : 'READY');
+
+  const updated = await db.transaction(async (tx) => {
+    const [locked] = await tx.select().from(emailCampaigns)
+      .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
+      .for('update');
+    if (!locked) throw notFound('Email campaign');
+    if (locked.status !== 'DRAFT' && locked.status !== 'READY') {
+      throw conflict(`Campaign in status ${locked.status} cannot be edited`, 'INVALID_CAMPAIGN_STATUS');
+    }
+
+    if (eligibility) {
+      await tx.delete(emailCampaignRecipients).where(eq(emailCampaignRecipients.campaignId, campaignId));
+      const recipientRows = buildRecipientInsertRows(campaignId, eventId, eligibility);
+      for (let i = 0; i < recipientRows.length; i += 500) {
+        await tx.insert(emailCampaignRecipients).values(recipientRows.slice(i, i + 500));
+      }
+    }
+
+    const [row] = await tx.update(emailCampaigns).set({
+      name: input.name ?? locked.name,
+      subject: nextSubject,
+      htmlBody: sanitizedHtml,
+      textBody: nextTextBody,
+      codeFormat: input.codeFormat ?? locked.codeFormat,
+      status: nextStatus,
+      ...(input.audience ? { audienceFilter: input.audience as unknown as Record<string, unknown> } : {}),
+      ...(summary ? { eligibilitySummary: summary as unknown as Record<string, unknown> } : {}),
+      ...(eligibility ? {
+        totalRecipients: eligibility.totalSelected,
+        totalAccepted: 0,
+        totalFailed: 0,
+        totalSkipped: eligibility.excludedCount,
+        totalUnknown: 0,
+        totalPending: eligibility.eligibleCount,
+      } : {}),
+    }).where(eq(emailCampaigns.id, campaignId)).returning();
+
+    await recordEventAudit(tx, eventId, actor, 'mail_campaign.updated', 'mail_campaign', campaignId,
+      { status: locked.status, name: locked.name }, { status: row.status, name: row.name, audienceUpdated: Boolean(eligibility) });
+
+    return row;
+  });
+
+  return toCampaignDto(updated);
 }
 
 export async function listCampaigns(
@@ -664,16 +798,52 @@ export async function listCampaigns(
   return pageResult(rows.map(toCampaignDto), total, q.page, q.pageSize);
 }
 
-export async function getCampaignDetails(eventId: string, campaignId: string) {
-  const [campaign] = await db.select().from(emailCampaigns)
-    .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
-    .limit(1);
-  if (!campaign) throw notFound('Email campaign');
+async function computeCampaignProgressData(campaign: EmailCampaign) {
+  const senderScope = getSenderScope();
+  const [recipientCounts, outboxCounts, quota, rateLimit] = await Promise.all([
+    db.select({
+      status: emailCampaignRecipients.status,
+      n: count(),
+    }).from(emailCampaignRecipients).where(eq(emailCampaignRecipients.campaignId, campaign.id))
+      .groupBy(emailCampaignRecipients.status),
+    db.select({
+      status: outboxEvents.status,
+      n: count(),
+    }).from(outboxEvents).where(and(
+      eq(outboxEvents.aggregateType, 'email_campaign'),
+      eq(outboxEvents.aggregateId, campaign.id),
+    )).groupBy(outboxEvents.status),
+    getDailyQuotaStatus(senderScope, campaign.dailyLimit, campaign.timezone),
+    getRollingRateLimitStatus(senderScope, campaign.rateLimitPerMinute),
+  ]);
 
-  const quota = await getDailyQuotaStatus(getSenderScope(), campaign.dailyLimit, campaign.timezone);
+  const byRecipient = Object.fromEntries(recipientCounts.map((c) => [c.status, c.n])) as Partial<Record<EmailRecipientStatus, number>>;
+  const byOutbox = Object.fromEntries(outboxCounts.map((c) => [c.status, c.n])) as Record<string, number>;
+
+  const pendingCount = byRecipient.PENDING ?? 0;
+  const processingCount = byRecipient.PROCESSING ?? 0;
+  const acceptedCount = byRecipient.SENT ?? 0;
+  const failedCount = byRecipient.FAILED ?? 0;
+  const skippedCount = byRecipient.SKIPPED ?? 0;
+  const unknownCount = byRecipient.UNKNOWN ?? 0;
 
   return {
-    ...toCampaignDto(campaign),
+    counts: {
+      totalRecipients: campaign.totalRecipients,
+      pending: pendingCount,
+      processing: processingCount,
+      pendingIncludingProcessing: pendingCount + processingCount,
+      acceptedBySmtp: acceptedCount,
+      failed: failedCount,
+      skipped: skippedCount,
+      unknown: unknownCount,
+    },
+    outbox: {
+      pending: byOutbox.PENDING ?? 0,
+      processing: byOutbox.PROCESSING ?? 0,
+      published: byOutbox.PUBLISHED ?? 0,
+      failed: byOutbox.FAILED ?? 0,
+    },
     quota: {
       quotaDate: quota.quotaDate,
       timezone: quota.timezone,
@@ -686,7 +856,56 @@ export async function getCampaignDetails(eventId: string, campaignId: string) {
       usedToday: quota.usedToday,
       remainingToday: Math.max(0, campaign.dailyLimit - quota.usedToday),
       rateLimitPerMinute: campaign.rateLimitPerMinute,
+      rateLimitUsedInWindow: rateLimit.usedInWindow,
+      rateLimitRemainingInWindow: Math.max(0, campaign.rateLimitPerMinute - rateLimit.usedInWindow),
       nextResetAt: quota.nextResetAt,
+    },
+  };
+}
+
+export async function getCampaignDetails(eventId: string, campaignId: string) {
+  const [campaign] = await db.select().from(emailCampaigns)
+    .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
+    .limit(1);
+  if (!campaign) throw notFound('Email campaign');
+
+  const progress = await computeCampaignProgressData(campaign);
+
+  return {
+    ...toCampaignDto(campaign),
+    counts: progress.counts,
+    outbox: progress.outbox,
+    quota: progress.quota,
+  };
+}
+
+export async function getCampaignProgress(eventId: string, campaignId: string) {
+  const [campaign] = await db.select().from(emailCampaigns)
+    .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
+    .limit(1);
+  if (!campaign) throw notFound('Email campaign');
+
+  const progress = await computeCampaignProgressData(campaign);
+
+  return {
+    campaignId: campaign.id,
+    eventId: campaign.eventId,
+    name: campaign.name,
+    status: campaign.status,
+    pauseReason: campaign.pauseReason,
+    dispatchGeneration: campaign.dispatchGeneration,
+    inngestRunId: campaign.inngestRunId,
+    counts: progress.counts,
+    outbox: progress.outbox,
+    quota: progress.quota,
+    timestamps: {
+      createdAt: campaign.createdAt,
+      startedAt: campaign.startedAt,
+      pausedAt: campaign.pausedAt,
+      lastProcessedAt: campaign.lastProcessedAt,
+      completedAt: campaign.completedAt,
+      cancelledAt: campaign.cancelledAt,
+      failedAt: campaign.failedAt,
     },
   };
 }
@@ -745,8 +964,9 @@ export async function listCampaignRecipients(
 export async function startCampaign(eventId: string, campaignId: string, actor: AdminActor) {
   assertSmtpConfigured();
   const now = clock.now();
+  await reconcileExpiredQuotaReservations(now);
 
-  const updated = await db.transaction(async (tx) => {
+  const { updated, outboxId } = await db.transaction(async (tx) => {
     const [campaign] = await tx.select().from(emailCampaigns)
       .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
       .for('update');
@@ -772,18 +992,36 @@ export async function startCampaign(eventId: string, campaignId: string, actor: 
       });
     }
 
+    const nextGeneration = campaign.dispatchGeneration + 1;
     const [row] = await tx.update(emailCampaigns).set({
       status: 'SENDING',
+      dispatchGeneration: nextGeneration,
       startedAt: campaign.startedAt ?? now,
       pausedAt: null,
       pauseReason: null,
+      completedAt: null,
+      failedAt: null,
     }).where(eq(emailCampaigns.id, campaignId)).returning();
 
+    const outbox = await enqueueOutboxEvent(tx, {
+      aggregateType: 'email_campaign',
+      aggregateId: campaignId,
+      eventName: MAIL_EVENT_NAMES.CAMPAIGN_START,
+      idempotencyKey: `campaign:${campaignId}:start:gen-${nextGeneration}`,
+      payload: {
+        campaignId,
+        eventId,
+        generation: nextGeneration,
+        requestedBy: actor.identifier,
+      },
+    });
+
     await recordEventAudit(tx, eventId, actor, 'mail_campaign.started', 'mail_campaign', campaignId,
-      { status: campaign.status }, { status: row.status });
-    return row;
+      { status: campaign.status }, { status: row.status, generation: nextGeneration, outboxId: outbox.id });
+    return { updated: row, outboxId: outbox.id };
   });
 
+  await tryDispatchOutboxNow([outboxId]);
   return toCampaignDto(updated);
 }
 
@@ -800,16 +1038,28 @@ export async function pauseCampaign(eventId: string, campaignId: string, actor: 
       throw conflict(`Campaign in status ${campaign.status} cannot be paused`, 'INVALID_CAMPAIGN_STATUS');
     }
 
-    // Release any active PROCESSING leases back to PENDING so nothing stays stuck.
-    await tx.update(emailCampaignRecipients).set({
+    // Only recover ALREADY-EXPIRED pre-SMTP leases; let any active in-flight SMTP operation finish safely.
+    const expiredPreSmtp = await tx.update(emailCampaignRecipients).set({
       status: 'PENDING',
+      processingStepId: null,
       lockedAt: null,
       lockedBy: null,
       leaseExpiresAt: null,
-    }).where(and(eq(emailCampaignRecipients.campaignId, campaignId), eq(emailCampaignRecipients.status, 'PROCESSING')));
+    }).where(and(
+      eq(emailCampaignRecipients.campaignId, campaignId),
+      eq(emailCampaignRecipients.status, 'PROCESSING'),
+      lte(emailCampaignRecipients.leaseExpiresAt, now),
+      isNull(emailCampaignRecipients.smtpSubmittedAt),
+    )).returning({ id: emailCampaignRecipients.id });
 
+    if (expiredPreSmtp.length > 0) {
+      await releaseStaleRecipientReservationsInTx(tx, expiredPreSmtp.map((r) => r.id), now);
+    }
+
+    const nextGeneration = campaign.dispatchGeneration + 1;
     const [row] = await tx.update(emailCampaigns).set({
       status: 'PAUSED',
+      dispatchGeneration: nextGeneration,
       pausedAt: now,
       pauseReason: 'Paused manually by administrator',
       processingLockId: null,
@@ -817,7 +1067,7 @@ export async function pauseCampaign(eventId: string, campaignId: string, actor: 
     }).where(eq(emailCampaigns.id, campaignId)).returning();
 
     await recordEventAudit(tx, eventId, actor, 'mail_campaign.paused', 'mail_campaign', campaignId,
-      { status: campaign.status }, { status: row.status });
+      { status: campaign.status }, { status: row.status, generation: nextGeneration });
     return row;
   });
 
@@ -827,8 +1077,9 @@ export async function pauseCampaign(eventId: string, campaignId: string, actor: 
 export async function resumeCampaign(eventId: string, campaignId: string, actor: AdminActor) {
   assertSmtpConfigured();
   const now = clock.now();
+  await reconcileExpiredQuotaReservations(now);
 
-  const updated = await db.transaction(async (tx) => {
+  const { updated, outboxId } = await db.transaction(async (tx) => {
     const [campaign] = await tx.select().from(emailCampaigns)
       .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
       .for('update');
@@ -838,13 +1089,60 @@ export async function resumeCampaign(eventId: string, campaignId: string, actor:
       throw conflict(`Campaign in status ${campaign.status} cannot be resumed`, 'INVALID_CAMPAIGN_STATUS');
     }
 
-    // Recover any expired or leftover PROCESSING rows to PENDING before checking counts.
-    await tx.update(emailCampaignRecipients).set({
-      status: 'PENDING',
-      lockedAt: null,
-      lockedBy: null,
-      leaseExpiresAt: null,
-    }).where(and(eq(emailCampaignRecipients.campaignId, campaignId), eq(emailCampaignRecipients.status, 'PROCESSING')));
+    // Safely recover expired PROCESSING leases without blindly re-queueing post-SMTP rows.
+    const expiredRows = await tx.select().from(emailCampaignRecipients)
+      .where(and(
+        eq(emailCampaignRecipients.campaignId, campaignId),
+        eq(emailCampaignRecipients.status, 'PROCESSING'),
+        lte(emailCampaignRecipients.leaseExpiresAt, now),
+      ));
+
+    const expiredPreIds = expiredRows.filter((r) => r.smtpSubmittedAt === null).map((r) => r.id);
+    const expiredConfirmedPostIds = expiredRows.filter((r) => r.smtpSubmittedAt !== null && Boolean(r.providerMessageId)).map((r) => r.id);
+    const expiredUnknownPostIds = expiredRows.filter((r) => r.smtpSubmittedAt !== null && !r.providerMessageId).map((r) => r.id);
+
+    if (expiredPreIds.length > 0) {
+      await tx.update(emailCampaignRecipients).set({
+        status: 'PENDING',
+        processingStepId: null,
+        lockedAt: null,
+        lockedBy: null,
+        leaseExpiresAt: null,
+      }).where(inArray(emailCampaignRecipients.id, expiredPreIds));
+      await releaseStaleRecipientReservationsInTx(tx, expiredPreIds, now);
+    }
+    if (expiredConfirmedPostIds.length > 0) {
+      await tx.update(emailCampaignRecipients).set({
+        status: 'SENT',
+        sentAt: now,
+        failureType: null,
+        retryable: false,
+        lastError: null,
+        processingStepId: null,
+        lockedAt: null,
+        lockedBy: null,
+        leaseExpiresAt: null,
+      }).where(inArray(emailCampaignRecipients.id, expiredConfirmedPostIds));
+      const resRows = await tx.select({ id: emailQuotaReservations.id }).from(emailQuotaReservations)
+        .where(inArray(emailQuotaReservations.recipientId, expiredConfirmedPostIds));
+      for (const r of resRows) {
+        await finalizeDailyQuotaSlotInTx(tx, r.id, 'SENT', now);
+      }
+    }
+    if (expiredUnknownPostIds.length > 0) {
+      await tx.update(emailCampaignRecipients).set({
+        status: 'UNKNOWN',
+        failureType: 'UNKNOWN',
+        retryable: false,
+        lastAttemptAt: now,
+        lastError: 'Lease expired after SMTP submission before resume; marked UNKNOWN to prevent duplicate send.',
+        processingStepId: null,
+        lockedAt: null,
+        lockedBy: null,
+        leaseExpiresAt: null,
+      }).where(inArray(emailCampaignRecipients.id, expiredUnknownPostIds));
+      await markStaleRecipientReservationsUnknownInTx(tx, expiredUnknownPostIds, now);
+    }
 
     const [{ pendingCount }] = await tx.select({ pendingCount: count() }).from(emailCampaignRecipients)
       .where(and(eq(emailCampaignRecipients.campaignId, campaignId), eq(emailCampaignRecipients.status, 'PENDING')));
@@ -870,26 +1168,46 @@ export async function resumeCampaign(eventId: string, campaignId: string, actor:
       );
     }
 
+    const nextGeneration = campaign.dispatchGeneration + 1;
     const [row] = await tx.update(emailCampaigns).set({
       status: 'SENDING',
+      dispatchGeneration: nextGeneration,
       startedAt: campaign.startedAt ?? now,
       pausedAt: null,
       pauseReason: null,
+      completedAt: null,
+      failedAt: null,
       totalPending: pendingCount,
       processingLockId: null,
       processingLockExpiresAt: null,
     }).where(eq(emailCampaigns.id, campaignId)).returning();
 
+    const outbox = await enqueueOutboxEvent(tx, {
+      aggregateType: 'email_campaign',
+      aggregateId: campaignId,
+      eventName: MAIL_EVENT_NAMES.CAMPAIGN_RESUME,
+      idempotencyKey: `campaign:${campaignId}:resume:gen-${nextGeneration}`,
+      payload: {
+        campaignId,
+        eventId,
+        generation: nextGeneration,
+        requestedBy: actor.identifier,
+      },
+    });
+
     await recordEventAudit(tx, eventId, actor, 'mail_campaign.resumed', 'mail_campaign', campaignId,
-      { status: campaign.status }, { status: row.status, remainingToday: quota.remainingToday });
-    return row;
+      { status: campaign.status }, { status: row.status, generation: nextGeneration, remainingToday: quota.remainingToday, outboxId: outbox.id });
+    return { updated: row, outboxId: outbox.id };
   });
 
+  await tryDispatchOutboxNow([outboxId]);
   return toCampaignDto(updated);
 }
 
 export async function cancelCampaign(eventId: string, campaignId: string, actor: AdminActor) {
-  const updated = await db.transaction(async (tx) => {
+  const now = clock.now();
+
+  const { updated, outboxId } = await db.transaction(async (tx) => {
     const [campaign] = await tx.select().from(emailCampaigns)
       .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
       .for('update');
@@ -899,16 +1217,77 @@ export async function cancelCampaign(eventId: string, campaignId: string, actor:
       throw conflict(`Campaign in status ${campaign.status} cannot be cancelled`, 'INVALID_CAMPAIGN_STATUS');
     }
 
+    // Mark PENDING rows SKIPPED. For PROCESSING rows:
+    // - Expired pre-SMTP leases become SKIPPED and release their quota reservations.
+    // - Expired post-SMTP leases become SENT (if providerMessageId) or UNKNOWN (preserving quota).
+    // - Active unexpired PROCESSING rows stay PROCESSING so in-flight outcomes settle cleanly
+    //   (and pre-fence workers see CANCELLED in executeRecipientSmtpStep and abort to SKIPPED).
     await tx.update(emailCampaignRecipients).set({
       status: 'SKIPPED',
       lastError: 'Campaign cancelled by administrator',
+      processingStepId: null,
       lockedAt: null,
       lockedBy: null,
       leaseExpiresAt: null,
     }).where(and(
       eq(emailCampaignRecipients.campaignId, campaignId),
-      inArray(emailCampaignRecipients.status, ['PENDING', 'PROCESSING']),
+      eq(emailCampaignRecipients.status, 'PENDING'),
     ));
+
+    const expiredProcessing = await tx.select().from(emailCampaignRecipients)
+      .where(and(
+        eq(emailCampaignRecipients.campaignId, campaignId),
+        eq(emailCampaignRecipients.status, 'PROCESSING'),
+        lte(emailCampaignRecipients.leaseExpiresAt, now),
+      ));
+
+    const expiredPreIds = expiredProcessing.filter((r) => r.smtpSubmittedAt === null).map((r) => r.id);
+    const expiredConfirmedIds = expiredProcessing.filter((r) => r.smtpSubmittedAt !== null && Boolean(r.providerMessageId)).map((r) => r.id);
+    const expiredUnknownIds = expiredProcessing.filter((r) => r.smtpSubmittedAt !== null && !r.providerMessageId).map((r) => r.id);
+
+    if (expiredPreIds.length > 0) {
+      await tx.update(emailCampaignRecipients).set({
+        status: 'SKIPPED',
+        lastError: 'Campaign cancelled by administrator',
+        processingStepId: null,
+        lockedAt: null,
+        lockedBy: null,
+        leaseExpiresAt: null,
+      }).where(inArray(emailCampaignRecipients.id, expiredPreIds));
+      await releaseStaleRecipientReservationsInTx(tx, expiredPreIds, now);
+    }
+    if (expiredConfirmedIds.length > 0) {
+      await tx.update(emailCampaignRecipients).set({
+        status: 'SENT',
+        sentAt: now,
+        failureType: null,
+        retryable: false,
+        lastError: null,
+        processingStepId: null,
+        lockedAt: null,
+        lockedBy: null,
+        leaseExpiresAt: null,
+      }).where(inArray(emailCampaignRecipients.id, expiredConfirmedIds));
+      const resRows = await tx.select({ id: emailQuotaReservations.id }).from(emailQuotaReservations)
+        .where(inArray(emailQuotaReservations.recipientId, expiredConfirmedIds));
+      for (const r of resRows) {
+        await finalizeDailyQuotaSlotInTx(tx, r.id, 'SENT', now);
+      }
+    }
+    if (expiredUnknownIds.length > 0) {
+      await tx.update(emailCampaignRecipients).set({
+        status: 'UNKNOWN',
+        failureType: 'UNKNOWN',
+        retryable: false,
+        lastAttemptAt: now,
+        lastError: 'Lease expired after SMTP submission before cancellation; marked UNKNOWN.',
+        processingStepId: null,
+        lockedAt: null,
+        lockedBy: null,
+        leaseExpiresAt: null,
+      }).where(inArray(emailCampaignRecipients.id, expiredUnknownIds));
+      await markStaleRecipientReservationsUnknownInTx(tx, expiredUnknownIds, now);
+    }
 
     const counts = await tx.select({
       status: emailCampaignRecipients.status,
@@ -917,8 +1296,11 @@ export async function cancelCampaign(eventId: string, campaignId: string, actor:
       .groupBy(emailCampaignRecipients.status);
     const byStatus = Object.fromEntries(counts.map((c) => [c.status, c.n])) as Partial<Record<EmailRecipientStatus, number>>;
 
+    const nextGeneration = campaign.dispatchGeneration + 1;
     const [row] = await tx.update(emailCampaigns).set({
       status: 'CANCELLED',
+      dispatchGeneration: nextGeneration,
+      cancelledAt: now,
       pauseReason: 'Cancelled by administrator',
       processingLockId: null,
       processingLockExpiresAt: null,
@@ -926,19 +1308,43 @@ export async function cancelCampaign(eventId: string, campaignId: string, actor:
       totalFailed: byStatus.FAILED ?? 0,
       totalSkipped: byStatus.SKIPPED ?? 0,
       totalUnknown: byStatus.UNKNOWN ?? 0,
-      totalPending: 0,
+      totalPending: byStatus.PROCESSING ?? 0,
     }).where(eq(emailCampaigns.id, campaignId)).returning();
 
+    const outbox = await enqueueOutboxEvent(tx, {
+      aggregateType: 'email_campaign',
+      aggregateId: campaignId,
+      eventName: MAIL_EVENT_NAMES.CAMPAIGN_CANCEL,
+      idempotencyKey: `campaign:${campaignId}:cancel:gen-${nextGeneration}`,
+      payload: {
+        campaignId,
+        eventId,
+        generation: nextGeneration,
+        requestedBy: actor.identifier,
+      },
+    });
+
     await recordEventAudit(tx, eventId, actor, 'mail_campaign.cancelled', 'mail_campaign', campaignId,
-      { status: campaign.status }, { status: row.status });
-    return row;
+      { status: campaign.status }, { status: row.status, generation: nextGeneration, outboxId: outbox.id });
+    return { updated: row, outboxId: outbox.id };
   });
 
+  await tryDispatchOutboxNow([outboxId]);
   return toCampaignDto(updated);
 }
 
-export async function retryFailedRecipients(eventId: string, campaignId: string, actor: AdminActor) {
-  const updated = await db.transaction(async (tx) => {
+export async function retryFailedRecipients(
+  eventId: string,
+  campaignId: string,
+  actor: AdminActor,
+  options: { includePermanent?: boolean; recipientIds?: string[]; autoStart?: boolean } = {},
+) {
+  const now = clock.now();
+  if (options.autoStart) {
+    assertSmtpConfigured();
+  }
+
+  const { result, outboxId } = await db.transaction(async (tx) => {
     const [campaign] = await tx.select().from(emailCampaigns)
       .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
       .for('update');
@@ -948,21 +1354,34 @@ export async function retryFailedRecipients(eventId: string, campaignId: string,
       throw conflict('Cancelled campaigns cannot be retried', 'INVALID_CAMPAIGN_STATUS');
     }
 
+    const conds: SQL[] = [
+      eq(emailCampaignRecipients.campaignId, campaignId),
+      eq(emailCampaignRecipients.status, 'FAILED'),
+    ];
+    if (!options.includePermanent) {
+      conds.push(or(isNull(emailCampaignRecipients.failureType), ne(emailCampaignRecipients.failureType, 'PERMANENT'))!);
+    }
+    if (options.recipientIds?.length) {
+      conds.push(inArray(emailCampaignRecipients.id, options.recipientIds));
+    }
+
     const retried = await tx.update(emailCampaignRecipients).set({
       status: 'PENDING',
       attempts: 0,
       nextAttemptAt: null,
+      smtpSubmittedAt: null,
+      processingStepId: null,
       failureType: null,
       retryable: false,
       lastError: null,
       lockedAt: null,
       lockedBy: null,
       leaseExpiresAt: null,
-    }).where(and(eq(emailCampaignRecipients.campaignId, campaignId), eq(emailCampaignRecipients.status, 'FAILED')))
+    }).where(and(...conds))
       .returning({ id: emailCampaignRecipients.id });
 
     if (retried.length === 0) {
-      throw conflict('There are no failed recipients to retry', 'NO_FAILED_RECIPIENTS');
+      throw conflict('There are no eligible failed recipients to retry', 'NO_FAILED_RECIPIENTS');
     }
 
     const counts = await tx.select({
@@ -972,23 +1391,271 @@ export async function retryFailedRecipients(eventId: string, campaignId: string,
       .groupBy(emailCampaignRecipients.status);
     const byStatus = Object.fromEntries(counts.map((c) => [c.status, c.n])) as Partial<Record<EmailRecipientStatus, number>>;
 
-    const nextStatus: EmailCampaignStatus =
+    let nextStatus: EmailCampaignStatus =
       campaign.status === 'COMPLETED' || campaign.status === 'FAILED' ? 'READY' : campaign.status;
+    let nextGeneration = campaign.dispatchGeneration;
+    let outboxIdLocal: string | null = null;
+
+    if (options.autoStart && nextStatus !== 'SENDING') {
+      const quota = await getDailyQuotaStatus(getSenderScope(), campaign.dailyLimit, campaign.timezone, now);
+      if (quota.remainingToday <= 0) {
+        throw conflict('Daily email quota reached. Retried recipients are queued; resume after daily reset.', 'DAILY_QUOTA_EXHAUSTED');
+      }
+      nextStatus = 'SENDING';
+    }
+
+    if (nextStatus === 'SENDING') {
+      nextGeneration = campaign.dispatchGeneration + 1;
+      const outbox = await enqueueOutboxEvent(tx, {
+        aggregateType: 'email_campaign',
+        aggregateId: campaignId,
+        eventName: MAIL_EVENT_NAMES.CAMPAIGN_BATCH,
+        idempotencyKey: `campaign:${campaignId}:retry:gen-${nextGeneration}`,
+        payload: {
+          campaignId,
+          eventId,
+          generation: nextGeneration,
+          batchIndex: 0,
+          reason: 'RETRY_FAILED',
+        },
+      });
+      outboxIdLocal = outbox.id;
+    }
 
     const [row] = await tx.update(emailCampaigns).set({
       status: nextStatus,
+      dispatchGeneration: nextGeneration,
       completedAt: null,
+      failedAt: null,
       totalAccepted: byStatus.SENT ?? 0,
       totalFailed: byStatus.FAILED ?? 0,
       totalSkipped: byStatus.SKIPPED ?? 0,
       totalUnknown: byStatus.UNKNOWN ?? 0,
-      totalPending: byStatus.PENDING ?? 0,
+      totalPending: (byStatus.PENDING ?? 0) + (byStatus.PROCESSING ?? 0),
     }).where(eq(emailCampaigns.id, campaignId)).returning();
 
     await recordEventAudit(tx, eventId, actor, 'mail_campaign.retried', 'mail_campaign', campaignId,
-      { status: campaign.status }, { retriedCount: retried.length, status: row.status });
-    return { campaign: toCampaignDto(row), retriedCount: retried.length };
+      { status: campaign.status }, { retriedCount: retried.length, status: row.status, includePermanent: Boolean(options.includePermanent) });
+    return { result: { campaign: toCampaignDto(row), retriedCount: retried.length }, outboxId: outboxIdLocal };
   });
 
-  return updated;
+  if (outboxId) {
+    await tryDispatchOutboxNow([outboxId]);
+  }
+  return result;
+}
+
+export async function getRecipientDetails(eventId: string, campaignId: string, recipientId: string) {
+  const [recipient] = await db.select().from(emailCampaignRecipients)
+    .where(and(
+      eq(emailCampaignRecipients.id, recipientId),
+      eq(emailCampaignRecipients.campaignId, campaignId),
+      eq(emailCampaignRecipients.eventId, eventId),
+    ))
+    .limit(1);
+  if (!recipient) throw notFound('Campaign recipient');
+
+  const [attempts, reservations] = await Promise.all([
+    db.select().from(emailSendAttempts)
+      .where(eq(emailSendAttempts.recipientId, recipientId))
+      .orderBy(desc(emailSendAttempts.createdAt)),
+    db.select().from(emailQuotaReservations)
+      .where(eq(emailQuotaReservations.recipientId, recipientId))
+      .orderBy(desc(emailQuotaReservations.createdAt)),
+  ]);
+
+  return {
+    id: recipient.id,
+    campaignId: recipient.campaignId,
+    eventId: recipient.eventId,
+    attendeeId: recipient.attendeeId,
+    recipientEmail: recipient.recipientEmail,
+    recipientName: recipient.recipientName,
+    orderId: recipient.orderIdSnapshot,
+    scanId: recipient.scanIdSnapshot,
+    status: recipient.status,
+    attempts: recipient.attempts,
+    lastAttemptAt: recipient.lastAttemptAt,
+    nextAttemptAt: recipient.nextAttemptAt,
+    sentAt: recipient.sentAt,
+    smtpSubmittedAt: recipient.smtpSubmittedAt,
+    providerMessageId: recipient.providerMessageId,
+    failureType: recipient.failureType,
+    retryable: recipient.retryable,
+    lastError: recipient.lastError,
+    resolvedAt: recipient.resolvedAt,
+    resolvedBy: recipient.resolvedBy,
+    resolutionNote: recipient.resolutionNote,
+    attemptHistory: attempts,
+    quotaReservations: reservations,
+  };
+}
+
+export async function resolveUnknownRecipient(
+  eventId: string,
+  campaignId: string,
+  recipientId: string,
+  input:
+    | { resolution: 'MARK_SENT'; providerMessageId?: string; note?: string }
+    | { resolution: 'MARK_FAILED'; releaseQuota: boolean; note?: string }
+    | { resolution: 'MARK_SKIPPED'; releaseQuota: boolean; note?: string }
+    | { resolution: 'REQUEUE'; confirmNotSent: true; autoStart: boolean; note?: string },
+  actor: AdminActor,
+) {
+  const now = clock.now();
+
+  const { recipient: updatedRecipient, campaign: updatedCampaign, outboxId } = await db.transaction(async (tx) => {
+    const [campaign] = await tx.select().from(emailCampaigns)
+      .where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.eventId, eventId)))
+      .for('update');
+    if (!campaign) throw notFound('Email campaign');
+
+    const [recipient] = await tx.select().from(emailCampaignRecipients)
+      .where(and(eq(emailCampaignRecipients.id, recipientId), eq(emailCampaignRecipients.campaignId, campaignId)))
+      .for('update');
+    if (!recipient) throw notFound('Campaign recipient');
+
+    if (recipient.status !== 'UNKNOWN') {
+      throw conflict(`Only UNKNOWN recipients can be resolved (current status: ${recipient.status})`, 'INVALID_RECIPIENT_STATUS');
+    }
+
+    let nextRecipientStatus: EmailRecipientStatus;
+    let quotaResolution: 'MARK_SENT' | 'RELEASE' | 'KEEP_UNKNOWN' = 'KEEP_UNKNOWN';
+    let patch: Partial<typeof emailCampaignRecipients.$inferInsert> = {
+      resolvedAt: now,
+      resolvedBy: actor.identifier,
+      resolutionNote: input.note ?? null,
+      lockedAt: null,
+      lockedBy: null,
+      leaseExpiresAt: null,
+    };
+
+    if (input.resolution === 'MARK_SENT') {
+      nextRecipientStatus = 'SENT';
+      quotaResolution = 'MARK_SENT';
+      patch = {
+        ...patch,
+        status: 'SENT',
+        sentAt: recipient.lastAttemptAt ?? now,
+        providerMessageId: input.providerMessageId ?? recipient.providerMessageId,
+        failureType: null,
+        retryable: false,
+        lastError: null,
+      };
+    } else if (input.resolution === 'MARK_FAILED') {
+      nextRecipientStatus = 'FAILED';
+      quotaResolution = input.releaseQuota ? 'RELEASE' : 'KEEP_UNKNOWN';
+      patch = {
+        ...patch,
+        status: 'FAILED',
+        failureType: 'PERMANENT',
+        retryable: false,
+      };
+    } else if (input.resolution === 'MARK_SKIPPED') {
+      nextRecipientStatus = 'SKIPPED';
+      quotaResolution = input.releaseQuota ? 'RELEASE' : 'KEEP_UNKNOWN';
+      patch = {
+        ...patch,
+        status: 'SKIPPED',
+        failureType: null,
+        retryable: false,
+      };
+    } else {
+      nextRecipientStatus = 'PENDING';
+      quotaResolution = 'RELEASE';
+      patch = {
+        ...patch,
+        status: 'PENDING',
+        smtpSubmittedAt: null,
+        processingStepId: null,
+        nextAttemptAt: null,
+        failureType: null,
+        retryable: false,
+        lastError: null,
+        resolvedAt: null,
+        resolvedBy: null,
+        resolutionNote: null,
+      };
+    }
+
+    const [savedRecipient] = await tx.update(emailCampaignRecipients).set(patch)
+      .where(eq(emailCampaignRecipients.id, recipientId))
+      .returning();
+
+    const counts = await tx.select({
+      status: emailCampaignRecipients.status,
+      n: count(),
+    }).from(emailCampaignRecipients).where(eq(emailCampaignRecipients.campaignId, campaignId))
+      .groupBy(emailCampaignRecipients.status);
+    const byStatus = Object.fromEntries(counts.map((c) => [c.status, c.n])) as Partial<Record<EmailRecipientStatus, number>>;
+
+    let nextCampaignStatus = campaign.status;
+    let nextGeneration = campaign.dispatchGeneration;
+    let outboxIdLocal: string | null = null;
+
+    if (nextRecipientStatus === 'PENDING') {
+      if (input.resolution === 'REQUEUE' && input.autoStart && campaign.status !== 'CANCELLED') {
+        nextCampaignStatus = 'SENDING';
+      } else if (campaign.status === 'COMPLETED' || campaign.status === 'FAILED') {
+        nextCampaignStatus = 'READY';
+      }
+      if (nextCampaignStatus === 'SENDING') {
+        nextGeneration = campaign.dispatchGeneration + 1;
+        const outbox = await enqueueOutboxEvent(tx, {
+          aggregateType: 'email_campaign',
+          aggregateId: campaignId,
+          eventName: MAIL_EVENT_NAMES.CAMPAIGN_BATCH,
+          idempotencyKey: `campaign:${campaignId}:resolve-requeue:gen-${nextGeneration}`,
+          payload: {
+            campaignId,
+            eventId,
+            generation: nextGeneration,
+            batchIndex: 0,
+            reason: 'UNKNOWN_REQUEUED',
+          },
+        });
+        outboxIdLocal = outbox.id;
+      }
+    }
+
+    const [savedCampaign] = await tx.update(emailCampaigns).set({
+      status: nextCampaignStatus,
+      dispatchGeneration: nextGeneration,
+      completedAt: nextRecipientStatus === 'PENDING' ? null : campaign.completedAt,
+      failedAt: nextRecipientStatus === 'PENDING' ? null : campaign.failedAt,
+      totalAccepted: byStatus.SENT ?? 0,
+      totalFailed: byStatus.FAILED ?? 0,
+      totalSkipped: byStatus.SKIPPED ?? 0,
+      totalUnknown: byStatus.UNKNOWN ?? 0,
+      totalPending: (byStatus.PENDING ?? 0) + (byStatus.PROCESSING ?? 0),
+    }).where(eq(emailCampaigns.id, campaignId)).returning();
+
+    await resolveUnknownQuotaReservationInTx(tx, recipientId, quotaResolution, now);
+
+    await recordEventAudit(tx, eventId, actor, 'mail_recipient.unknown_resolved', 'mail_campaign_recipient', recipientId,
+      { status: recipient.status },
+      { resolution: input.resolution, status: savedRecipient.status, note: input.note ?? null });
+
+    return {
+      recipient: savedRecipient,
+      campaign: savedCampaign,
+      outboxId: outboxIdLocal,
+    };
+  });
+
+  if (outboxId) {
+    await tryDispatchOutboxNow([outboxId]);
+  }
+
+  return {
+    recipient: {
+      id: updatedRecipient.id,
+      campaignId: updatedRecipient.campaignId,
+      status: updatedRecipient.status,
+      resolvedAt: updatedRecipient.resolvedAt,
+      resolvedBy: updatedRecipient.resolvedBy,
+      resolutionNote: updatedRecipient.resolutionNote,
+    },
+    campaign: toCampaignDto(updatedCampaign),
+  };
 }

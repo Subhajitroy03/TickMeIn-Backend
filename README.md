@@ -92,8 +92,23 @@ Generate `JWT_SECRET`: `node -e "console.log(require('crypto').randomBytes(48).t
 | `DUPLICATE_LOGIN_POLICY` | no | `reject` (default: 409 if a session is live) or `replace` (new login revokes the old session) |
 | `MAX_UPLOAD_MB`, `MAX_IMPORT_ROWS`, `IMPORT_PREVIEW_TTL_MINUTES` | no | 5 / 5000 / 60 |
 | `BCRYPT_ROUNDS`, `LOG_LEVEL` | no | 10 / info |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` / `SMTP_FROM_EMAIL` | for bulk mail | Gmail SMTP configuration (`SMTP_PORT=587`, `SMTP_SECURE=false`) |
+| `MAIL_DAILY_LIMIT`, `MAIL_RATE_LIMIT_PER_MINUTE`, `MAIL_TIMEZONE` | no | `500` / `60` / `Asia/Kolkata` |
+| `MAIL_BATCH_SIZE`, `MAIL_MAX_RETRIES`, `MAIL_LEASE_SECONDS`, `MAIL_STALE_CAMPAIGN_SECONDS` | no | `10` / `3` / `45` / `180` |
+| `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY` | yes in prod | Required by the Inngest SDK on Vercel for event publishing and `/api/inngest` signature verification |
+| `INNGEST_SIGNING_KEY_FALLBACK`, `INNGEST_ENV`, `INNGEST_BASE_URL`, `INNGEST_DEV` | no | Optional Inngest key rotation, branch environments, or local Dev Server (`INNGEST_DEV=1`) |
 
 Environment is validated with Zod at cold start; the process fails fast with a readable message (never printing secrets).
+
+### Local development with Inngest Dev Server
+```bash
+# Terminal 1: Start Express backend
+npm run dev
+
+# Terminal 2: Start Inngest Dev Server and point it at /api/inngest
+npx inngest-cli@latest dev -u http://localhost:5000/api/inngest
+```
+When `NODE_ENV=development` and `INNGEST_DEV=1` (or no `INNGEST_EVENT_KEY` is set), the Inngest SDK automatically sends events to the local Dev Server UI (`http://localhost:8288`).
 
 ## 4. Tests
 
@@ -121,7 +136,7 @@ The suite rebuilds the test schema from the real migration files and runs agains
 
 Admin users' access is controlled by their assigned role. The owner account bypasses role permissions; see [role and permission API documentation](./api-docs/roles-permissions.md) for role setup and frontend integration.
 
-For the event-scoped attendee system, see the [attendee system overview](./api-docs/attendee-system-overview.md) and [frontend integration guide](./api-docs/attendee-frontend-integration.md).
+For the event-scoped attendee system, see the [attendee system overview](./api-docs/attendee-system-overview.md) and [frontend integration guide](./api-docs/attendee-frontend-integration.md). For the counter/operator mobile app (login, QR scanning, typed Order ID lookup, idempotent check-in, history), see the [counter mobile integration guide](./api-docs/counter-mobile-integration.md).
 
 List endpoints take `page`, `pageSize` (≤100), `sortBy`, `sortOrder`. Report endpoints accept `eventId`, `counterId`, `operator`, `orderId`, `from`, `to` (`YYYY-MM-DD` is interpreted in the selected event timezone, or a full ISO timestamp), attempts also `result=ACCEPTED|REJECTED` and `status=<code>`, and `format=json|csv|xlsx` (exports ignore pagination, capped at 50 000 rows). CSV cells that could be interpreted as formulas are prefixed with `'`.
 
@@ -180,11 +195,12 @@ Supplied Order IDs and phone numbers are read as text, so `000123` stays `000123
 
 1. Push the repo to GitHub (the `.gitignore` already excludes `.env*`, `seed-output/`, `node_modules/`).
 2. Vercel → **Add New Project** → import the repo. Framework preset: **Other**. Leave build/output settings empty (Vercel compiles `api/index.ts` itself).
-3. **Settings → Environment Variables** (Production): `DATABASE_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET`, `FRONTEND_URL`, `NODE_ENV=production`, plus any optional overrides. Paste the bcrypt hash as-is (no quotes needed in the Vercel UI).
+3. **Settings → Environment Variables** (Production): `DATABASE_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET`, `FRONTEND_URL`, `NODE_ENV=production`, `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`, and SMTP variables (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` or `SMTP_FROM_EMAIL`). Paste the bcrypt hash as-is (no quotes needed in the Vercel UI).
 4. **Settings → Functions → Region**: pick the region closest to your Neon region to minimise database round-trips.
 5. Deploy. `vercel.json` rewrites `/api/*` and `/health` to the single function `api/index.ts`, which exports the Express app (no `listen()`).
-6. Verify: `curl https://<project>.vercel.app/api/v1/health` → `{"data":{"database":"up"}}`; log in as admin; run the Postman collection with `baseUrl` set to the deployment.
-7. Migrations are **not** run by deployments. Run `npm run db:migrate` manually whenever the schema changes.
+6. **Connect Inngest Cloud**: in the Inngest Cloud dashboard, sync your app at `https://<project>.vercel.app/api/inngest` (or enable the official Vercel Inngest integration so `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` are provisioned and synced automatically on every deployment).
+7. Verify: `curl https://<project>.vercel.app/api/v1/health` → `{"data":{"database":"up"}}` and `curl https://<project>.vercel.app/api/inngest` → `function_count: 8`; log in as admin; run the Postman collection with `baseUrl` set to the deployment.
+8. Migrations are **not** run by deployments. Run `npm run db:migrate` manually whenever the schema changes.
 
 ## 8. Postman
 

@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { env } from './config/env';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { requestContext } from './middleware/request-context';
+import { inngestServeHandler } from './inngest';
 import { apiRouter } from './routes';
 
 /**
@@ -23,6 +24,8 @@ app.use(cors({
   exposedHeaders: ['X-Request-Id', 'Content-Disposition'],
   maxAge: 600,
 }));
+// Inngest serving endpoint handles step payloads up to 4MB and performs official SDK signature verification.
+app.use('/api/inngest', express.json({ limit: '4mb' }), inngestServeHandler);
 app.use(express.json({ limit: '100kb' }));
 
 app.get('/', (_req, res) => res.json({

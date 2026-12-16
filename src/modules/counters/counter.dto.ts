@@ -5,7 +5,6 @@ export const toCounterDto = (c: Counter, extra: Record<string, unknown> = {}) =>
   id: c.id,
   eventId: c.eventId,
   counterId: c.counterId,
-  deviceId: c.deviceId,
   loginId: c.loginId,
   assignedOperator: c.assignedOperator,
   isEnabled: c.isEnabled,

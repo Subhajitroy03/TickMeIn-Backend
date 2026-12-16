@@ -37,7 +37,7 @@ export async function makeCounter(n = 1, over: Partial<typeof counters.$inferIns
   if (!over.eventId && !event) throw new Error('Create an event before creating a counter fixture');
   const [c] = await db.insert(counters).values({
     eventId: over.eventId ?? event.id,
-    counterId: `COUNTER_${p}`, deviceId: `DEVICE_${p}`, loginId: `COUNTER_LOGIN_${p}`,
+    counterId: `COUNTER_${p}`, loginId: `COUNTER_LOGIN_${p}`,
     passwordHash: bcrypt.hashSync(COUNTER_PW, 4), assignedOperator: `Operator ${n}`, ...over,
   }).returning();
   return c;

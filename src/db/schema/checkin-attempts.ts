@@ -29,7 +29,6 @@ export const checkinAttempts = pgTable(
     counterId: uuid('counter_id').references(() => counters.id, { onDelete: 'cascade' }),
     sessionId: uuid('session_id').references(() => counterSessions.id, { onDelete: 'cascade' }),
     operatorNameSnapshot: varchar('operator_name_snapshot', { length: 150 }),
-    deviceIdSnapshot: varchar('device_id_snapshot', { length: 100 }),
     counterIdentifierSnapshot: varchar('counter_identifier_snapshot', { length: 50 }),
     eventStatusAtAttempt: varchar('event_status_at_attempt', { length: 20 }),
     status: varchar('status', { length: 50 }).notNull().$type<AttemptStatus>(),

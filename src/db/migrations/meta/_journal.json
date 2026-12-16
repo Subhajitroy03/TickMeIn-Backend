@@ -120,6 +120,13 @@
       "when": 1797000000005,
       "tag": "0016_inngest_outbox_and_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797000000006,
+      "tag": "0017_remove_counter_device_ids",
+      "breakpoints": true
     }
   ]
 }

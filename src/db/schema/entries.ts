@@ -19,7 +19,6 @@ export const entries = pgTable(
     orderIdSnapshot: varchar('order_id_snapshot', { length: 100 }).notNull(),
     attendeeNameSnapshot: varchar('attendee_name_snapshot', { length: 255 }).notNull(),
     operatorNameSnapshot: varchar('operator_name_snapshot', { length: 150 }).notNull(),
-    deviceIdSnapshot: varchar('device_id_snapshot', { length: 100 }).notNull(),
     counterIdentifierSnapshot: varchar('counter_identifier_snapshot', { length: 50 }).notNull(),
     idempotencyKey: varchar('idempotency_key', { length: 128 }).notNull(),
     scannedAt: timestamp('scanned_at', { withTimezone: true }).notNull(),

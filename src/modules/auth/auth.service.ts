@@ -87,7 +87,7 @@ export async function counterLogin(loginId: string, password: string, ip?: strin
       await endSessions(tx, c.id, { reason: 'SUPERSEDED', now });
     }
     const [s] = await tx.insert(counterSessions).values({
-      counterId: c.id, eventId: c.eventId, tokenJti: jti, deviceIdSnapshot: c.deviceId, operatorNameSnapshot: c.assignedOperator,
+      counterId: c.id, eventId: c.eventId, tokenJti: jti, operatorNameSnapshot: c.assignedOperator,
       loginIp: ip?.slice(0, 64) ?? null, loginAt: now, lastActivityAt: now, expiresAt, status: 'ACTIVE',
     }).returning();
     await refreshLiveStatus(tx, c.id, now);
@@ -99,7 +99,7 @@ export async function counterLogin(loginId: string, password: string, ip?: strin
   });
   return {
     token, tokenType: 'Bearer',
-    counter: { id: counter.id, counterId: counter.counterId, deviceId: counter.deviceId,
+    counter: { id: counter.id, counterId: counter.counterId,
       eventId: counter.eventId, assignedOperator: counter.assignedOperator },
     session: sessionInfo(session),
   };

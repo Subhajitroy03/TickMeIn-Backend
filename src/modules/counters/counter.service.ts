@@ -14,7 +14,7 @@ import { toCounterDto } from './counter.dto';
 function translateUnique(err: unknown): never {
   if (isUniqueViolation(err)) {
     const c = pgConstraint(err) ?? '';
-    const field = c.includes('device') ? 'Device ID' : c.includes('login') ? 'Login ID' : 'Counter ID';
+    const field = c.includes('login') ? 'Login ID' : 'Counter ID';
     throw conflict(`${field} is already in use`, 'DUPLICATE_COUNTER_FIELD');
   }
   throw err;
@@ -25,7 +25,7 @@ const activeSessionCount = (now: Date) =>
 const lastLoginAt = sql<Date | null>`(SELECT max(s.login_at) FROM counter_sessions s WHERE s.counter_id = ${counters.id})`;
 
 export async function createCounter(input: {
-  eventId: string; counterId: string; deviceId: string; loginId: string; password: string; assignedOperator: string;
+  eventId: string; counterId: string; loginId: string; password: string; assignedOperator: string;
   isEnabled: boolean; allowMultipleSessions: boolean;
 }) {
   const { password, ...rest } = input;
@@ -38,19 +38,19 @@ export async function createCounter(input: {
 
 export async function listCounters(q: {
   page: number; pageSize: number; q?: string; isEnabled?: 'true' | 'false'; liveStatus?: 'ACTIVE' | 'INACTIVE';
-  sortBy: 'counterId' | 'deviceId' | 'assignedOperator' | 'createdAt'; sortOrder: 'asc' | 'desc';
+  sortBy: 'counterId' | 'assignedOperator' | 'createdAt'; sortOrder: 'asc' | 'desc';
 }) {
   await sweepExpiredSessions();
   const now = clock.now();
   const conds = [];
   if (q.q) {
     const like = `%${q.q.replace(/[%_\\]/g, '\\$&')}%`;
-    conds.push(or(ilike(counters.counterId, like), ilike(counters.deviceId, like), ilike(counters.loginId, like), ilike(counters.assignedOperator, like)));
+    conds.push(or(ilike(counters.counterId, like), ilike(counters.loginId, like), ilike(counters.assignedOperator, like)));
   }
   if (q.isEnabled) conds.push(eq(counters.isEnabled, q.isEnabled === 'true'));
   if (q.liveStatus) conds.push(eq(counters.liveStatus, q.liveStatus));
   const where = conds.length ? and(...conds) : undefined;
-  const col = { counterId: counters.counterId, deviceId: counters.deviceId, assignedOperator: counters.assignedOperator, createdAt: counters.createdAt }[q.sortBy];
+  const col = { counterId: counters.counterId, assignedOperator: counters.assignedOperator, createdAt: counters.createdAt }[q.sortBy];
   const [rows, [{ total }], [stats]] = await Promise.all([
     db.select({ c: counters, activeSessions: activeSessionCount(now), lastLoginAt })
       .from(counters).where(where).orderBy(q.sortOrder === 'asc' ? asc(col) : desc(col))
@@ -91,7 +91,7 @@ export async function getCounterDetails(id: string) {
 }
 
 export async function updateCounter(id: string, input: Partial<{
-  eventId: string; counterId: string; deviceId: string; loginId: string; assignedOperator: string;
+  eventId: string; counterId: string; loginId: string; assignedOperator: string;
   allowMultipleSessions: boolean;
 }>) {
   try {
@@ -151,7 +151,7 @@ export async function counterActivity(id: string, q: { type: 'all' | 'sessions' 
       db.select({ n: count() }).from(counterSessions).where(eq(counterSessions.counterId, id)),
     ]);
     out.sessions = pageResult(rows.map((s) => ({
-      id: s.id, status: s.status, deviceId: s.deviceIdSnapshot, operator: s.operatorNameSnapshot, loginIp: s.loginIp,
+      id: s.id, status: s.status, operator: s.operatorNameSnapshot, loginIp: s.loginIp,
       loginAt: s.loginAt, lastActivityAt: s.lastActivityAt, expiresAt: s.expiresAt, logoutAt: s.logoutAt, endReason: s.endReason,
     })), n, q.page, q.pageSize);
   }

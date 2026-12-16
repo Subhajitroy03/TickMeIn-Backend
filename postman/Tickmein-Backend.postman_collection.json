@@ -1996,7 +1996,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"counterId\": \"COUNTER_21\",\n  \"deviceId\": \"DEVICE_21\",\n  \"loginId\": \"COUNTER_LOGIN_21\",\n  \"password\": \"Str0ng-Initial-Pass\",\n  \"assignedOperator\": \"Operator 21\",\n  \"isEnabled\": true,\n  \"allowMultipleSessions\": false\n}",
+              "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"counterId\": \"COUNTER_21\",\n  \"loginId\": \"COUNTER_LOGIN_21\",\n  \"password\": \"Str0ng-Initial-Pass\",\n  \"assignedOperator\": \"Operator 21\",\n  \"isEnabled\": true,\n  \"allowMultipleSessions\": false\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -2101,7 +2101,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"deviceId\": \"DEVICE_21\",\n  \"assignedOperator\": \"New Operator Name\",\n  \"allowMultipleSessions\": false\n}",
+              "raw": "{\n  \"assignedOperator\": \"New Operator Name\",\n  \"allowMultipleSessions\": false\n}",
               "options": {
                 "raw": {
                   "language": "json"

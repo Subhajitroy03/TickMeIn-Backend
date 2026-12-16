@@ -23,7 +23,8 @@ describe('check-in rules', () => {
     expect(r.body).toMatchObject({ success: true, message: 'Check-in successful' });
     expect(r.body.data.attendee).toMatchObject({ orderId: 'EVENT-00001', company: 'Acme', contactNo: '9876543210', registrationType: 'VIP' });
     expect(r.body.data.attendee.scanId).toBe(fixture.attendee.scanId);
-    expect(r.body.data.entry).toMatchObject({ counterId: 'COUNTER_01', deviceId: 'DEVICE_01', operator: 'Operator 1', scannedAt: '2026-11-20T10:30:00+05:30' });
+    expect(r.body.data.entry).toMatchObject({ counterId: 'COUNTER_01', operator: 'Operator 1', scannedAt: '2026-11-20T10:30:00+05:30' });
+    expect(r.body.data.entry).not.toHaveProperty('deviceId');
     expect(r.body.data.entry.eventId).toBeTruthy();
     expect(JSON.stringify(r.body)).not.toMatch(/PRESENT|ABSENT|attendance/i);
     expect(await entryCount()).toBe(1);

@@ -18,17 +18,17 @@ describe('audit trail', () => {
       status: 'ACCEPTED', entryId: entry.id, attendeeId: attendeeRowId, counterId: counterRowId,
       eventStatusAtAttempt: 'ACTIVE', submittedOrderId: 'EVENT-00001',
       submittedScanId: (await db.select().from(attendees))[0].scanId, idempotencyKey: 'audit-key-0001',
-      counterIdentifierSnapshot: 'COUNTER_01', deviceIdSnapshot: 'DEVICE_01', operatorNameSnapshot: 'Operator 1',
+      counterIdentifierSnapshot: 'COUNTER_01', operatorNameSnapshot: 'Operator 1',
     });
     expect(att.sessionId).toBeTruthy();
     expect(entry.sessionId).toBe(att.sessionId);
   });
 
-  it('an invalid Scan ID creates a rejected attempt with counter/device/operator and the server timestamp', async () => {
+  it('an invalid Scan ID creates a rejected attempt with counter/operator and the server timestamp', async () => {
     await scan(token, 'BOGUS-1');
     const [a] = await db.select().from(checkinAttempts);
     expect(a).toMatchObject({ status: 'INVALID_CODE', attendeeId: null, entryId: null, submittedOrderId: null, submittedScanId: 'BOGUS-1',
-      counterIdentifierSnapshot: 'COUNTER_01', deviceIdSnapshot: 'DEVICE_01', operatorNameSnapshot: 'Operator 1', rejectionReason: 'Invalid barcode' });
+      counterIdentifierSnapshot: 'COUNTER_01', operatorNameSnapshot: 'Operator 1', rejectionReason: 'Invalid barcode' });
     expect(a.attemptedAt.toISOString()).toBe('2026-11-20T05:00:00.000Z'); // server clock, never client supplied
   });
 
@@ -54,10 +54,10 @@ describe('audit trail', () => {
   it('entry and attempt snapshots stay unchanged after counter and attendee changes', async () => {
     await scan(token, 'EVENT-00001');
     const at = await adminToken();
-    await asAdmin(at).put(`/api/v1/admin/counters/${counterRowId}`).send({ counterId: 'COUNTER_99', deviceId: 'DEVICE_99', assignedOperator: 'New Person' }).expect(200);
+    await asAdmin(at).put(`/api/v1/admin/counters/${counterRowId}`).send({ counterId: 'COUNTER_99', assignedOperator: 'New Person' }).expect(200);
     await asAdmin(at).put(`/api/v1/admin/attendees/${attendeeRowId}`).send({ name: 'Renamed Person', orderId: 'EVENT-RENAMED' }).expect(200);
     const [e] = await db.select().from(entries);
-    expect(e).toMatchObject({ counterIdentifierSnapshot: 'COUNTER_01', deviceIdSnapshot: 'DEVICE_01', operatorNameSnapshot: 'Operator 1',
+    expect(e).toMatchObject({ counterIdentifierSnapshot: 'COUNTER_01', operatorNameSnapshot: 'Operator 1',
       orderIdSnapshot: 'EVENT-00001', attendeeNameSnapshot: 'Attendee EVENT-00001' });
     const [a] = await db.select().from(checkinAttempts);
     expect(a.counterIdentifierSnapshot).toBe('COUNTER_01');
@@ -72,7 +72,9 @@ describe('audit trail', () => {
     const sessions = r.body.data.sessions.items;
     expect(sessions).toHaveLength(2);
     const loggedOut = sessions.find((s: { status: string }) => s.status === 'LOGGED_OUT');
-    expect(loggedOut).toMatchObject({ endReason: 'USER_LOGOUT', operator: 'Operator 1', deviceId: 'DEVICE_01' });
+    expect(loggedOut).toMatchObject({ endReason: 'USER_LOGOUT', operator: 'Operator 1' });
+    expect(loggedOut).not.toHaveProperty('deviceId');
+    expect(sessions.every((s: object) => !('deviceId' in s))).toBe(true);
     expect(loggedOut.loginAt).toBeTruthy(); expect(loggedOut.logoutAt).toBeTruthy();
     expect(sessions.some((s: { status: string }) => s.status === 'ACTIVE')).toBe(true);
   });
@@ -86,6 +88,8 @@ describe('audit trail', () => {
     const c = await asAdmin(at).get(`/api/v1/admin/counters/${counterRowId}/activity`);
     expect(c.body.data.entries.pagination.total).toBe(1);
     expect(c.body.data.attempts.pagination.total).toBe(3);
+    expect(c.body.data.entries.items[0]).not.toHaveProperty('deviceId');
+    expect(c.body.data.attempts.items[0]).not.toHaveProperty('deviceId');
     const a = await asAdmin(at).get(`/api/v1/admin/attendees/${attendeeRowId}/activity`);
     expect(a.body.data.entries.items).toHaveLength(1);
     expect(a.body.data.rejectedAttempts.map((x: { status: string }) => x.status)).toEqual(['EVENT_INACTIVE']);

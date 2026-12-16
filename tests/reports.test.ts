@@ -72,7 +72,9 @@ describe('summary / dashboard', () => {
     const r = await get('/api/v1/reports/attempts?result=REJECTED');
     expect(r.body.data.pagination.total).toBe(3);
     expect(r.body.data.items.every((x: { result: string }) => x.result === 'REJECTED')).toBe(true);
-    expect((await get('/api/v1/reports/attempts?status=INVALID_CODE')).body.data.pagination.total).toBe(2);
+    const attemptReport = await get('/api/v1/reports/attempts?status=INVALID_CODE');
+    expect(attemptReport.body.data.pagination.total).toBe(2);
+    expect(attemptReport.body.data.items[0]).not.toHaveProperty('deviceId');
     expect((await get('/api/v1/reports/attempts?result=ACCEPTED')).body.data.pagination.total).toBe(5);
     expect((await get('/api/v1/reports/attempts?orderId=BAD-1')).body.data.items).toHaveLength(1);
   });
@@ -105,8 +107,9 @@ describe('entry report filters and attendee history', () => {
     const r = await get('/api/v1/reports/entries?orderId=B-1');
     expect(r.body.data.items[0]).toMatchObject({
       orderId: 'B-1', attendeeName: 'Beta', registrationType: 'Delegate', contactNo: '9876543210', email: 'b-1@example.com', company: 'Acme',
-      result: 'ACCEPTED', eventId: (await db.select().from(events))[0].id, counterId: 'COUNTER_02', deviceId: 'DEVICE_02', operator: 'Bob', scannedAt: '2026-11-20T10:30:00+05:30',
+      result: 'ACCEPTED', eventId: (await db.select().from(events))[0].id, counterId: 'COUNTER_02', operator: 'Bob', scannedAt: '2026-11-20T10:30:00+05:30',
     });
+    expect(r.body.data.items[0]).not.toHaveProperty('deviceId');
     expect(r.body.data.items[0].entryId).toBeTruthy();
   });
 

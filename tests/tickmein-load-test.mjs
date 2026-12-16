@@ -182,8 +182,8 @@ async function setup() {
   // counters
   await pool(Array.from({ length: CFG.counters }, (_, i) => i + 1), 5, async (n) => {
     const p = String(n).padStart(2, '0');
-    const c = { n, counterId: `LT_COUNTER_${p}`, loginId: `LT_LOGIN_${p}`, deviceId: `LT_DEVICE_${p}`, id: null, token: null };
-    const body = { eventId: S.origEvent.id, counterId: c.counterId, deviceId: c.deviceId, loginId: c.loginId, password: COUNTER_PASSWORD,
+    const c = { n, counterId: `LT_COUNTER_${p}`, loginId: `LT_LOGIN_${p}`, id: null, token: null };
+    const body = { eventId: S.origEvent.id, counterId: c.counterId, loginId: c.loginId, password: COUNTER_PASSWORD,
       assignedOperator: `LoadTest Operator ${n}`, isEnabled: true };
     const r = await admin('POST', `${P}/admin/counters`, body, { expect: [201, 409], label: 'POST /admin/counters' });
     if (r.status === 201) c.id = r.json.data.id;

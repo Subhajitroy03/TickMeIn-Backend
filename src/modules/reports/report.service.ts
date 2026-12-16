@@ -88,7 +88,7 @@ const ENTRY_COLUMNS: Column[] = [
   { header: 'Company', key: 'company', width: 24 }, { header: 'Registration Type', key: 'registrationType' }, { header: 'Meal Preference', key: 'mealPreference' },
   { header: 'Result', key: 'result' },
   { header: 'Contact No.', key: 'contactNo' }, { header: 'Email Id', key: 'email', width: 28 },
-  { header: 'Event ID', key: 'eventId' }, { header: 'Counter ID', key: 'counterId' }, { header: 'Device ID', key: 'deviceId' },
+  { header: 'Event ID', key: 'eventId' }, { header: 'Counter ID', key: 'counterId' },
   { header: 'Operator', key: 'operator', width: 22 }, { header: 'Scanned At', key: 'scannedAt', width: 26 },
   { header: 'Entry Transaction ID', key: 'entryId', width: 38 },
 ];
@@ -110,7 +110,7 @@ export async function entriesReport(q: EntriesQuery, all: boolean) {
     registrationType: a.registrationType, mealPreference: a.mealPreference,
     result: t?.status === 'ACCEPTED' ? 'ACCEPTED' : 'REJECTED',
     contactNo: a.contactNo, email: a.email, eventId: e.eventId,
-    counterId: e.counterIdentifierSnapshot, deviceId: e.deviceIdSnapshot, operator: e.operatorNameSnapshot,
+    counterId: e.counterIdentifierSnapshot, operator: e.operatorNameSnapshot,
     scannedAt: formatInTimeZone(e.scannedAt, r.tz),
   }));
   return { items, total };
@@ -123,7 +123,7 @@ export const attemptColumns: Column[] = [
   { header: 'Submitted Scan ID', key: 'submittedScanId', width: 16 }, { header: 'Result', key: 'result' },
   { header: 'Status', key: 'status', width: 32 }, { header: 'Rejection Reason', key: 'rejectionReason', width: 40 },
   { header: 'Event Status At Attempt', key: 'eventStatusAtAttempt' }, { header: 'Event ID', key: 'eventId' },
-  { header: 'Counter ID', key: 'counterId' }, { header: 'Device ID', key: 'deviceId' }, { header: 'Operator', key: 'operator', width: 22 },
+  { header: 'Counter ID', key: 'counterId' }, { header: 'Operator', key: 'operator', width: 22 },
   { header: 'Attendee Name', key: 'attendeeName', width: 26 }, { header: 'Entry Transaction ID', key: 'entryId', width: 38 },
 ];
 
@@ -146,7 +146,7 @@ export async function attemptsReport(q: AttemptsQuery, all: boolean) {
     submittedScanId: t.submittedScanId,
     result: t.status === 'ACCEPTED' ? 'ACCEPTED' : 'REJECTED', status: t.status, rejectionReason: t.rejectionReason,
     eventStatusAtAttempt: t.eventStatusAtAttempt, eventId: t.eventId, counterId: t.counterIdentifierSnapshot,
-    deviceId: t.deviceIdSnapshot, operator: t.operatorNameSnapshot, attendeeName: name, entryId: t.entryId,
+    operator: t.operatorNameSnapshot, attendeeName: name, entryId: t.entryId,
   }));
   return { items, total };
 }
@@ -202,7 +202,7 @@ export async function consolidatedReport(q: ConsolidatedQuery, all: boolean) {
 
 // ---------------------------------------------------------------- counter-wise / operator-wise
 export const counterColumns: Column[] = [
-  { header: 'Counter ID', key: 'counterId' }, { header: 'Device ID', key: 'deviceId' }, { header: 'Operator', key: 'operator', width: 22 },
+  { header: 'Counter ID', key: 'counterId' }, { header: 'Operator', key: 'operator', width: 22 },
   { header: 'Enabled', key: 'isEnabled' }, { header: 'Live Status', key: 'liveStatus' },
   { header: 'Entries', key: 'entries' },
   { header: 'Unique Attendees', key: 'uniqueAttendees' }, { header: 'Last Entry At', key: 'lastEntryAt', width: 26 },
@@ -221,7 +221,7 @@ export async function counterReportRows(q: Pick<GroupQuery, 'eventId'> & { from?
     .where(and(ne(checkinAttempts.status, 'ACCEPTED'), ...attemptConds({ eventId: q.eventId }, r))).groupBy(checkinAttempts.counterId);
   const rejMap = new Map(rejected.map((x) => [x.counterId, x.n]));
   return rows.map((x) => ({
-    id: x.c.id, counterId: x.c.counterId, deviceId: x.c.deviceId, operator: x.c.assignedOperator,
+    id: x.c.id, counterId: x.c.counterId, operator: x.c.assignedOperator,
     isEnabled: x.c.isEnabled, liveStatus: x.c.liveStatus, entries: x.entries,
     uniqueAttendees: x.uniqueAttendees, rejectedAttempts: rejMap.get(x.c.id) ?? 0,
     lastEntryAt: x.lastEntryAt ? formatInTimeZone(new Date(x.lastEntryAt), r.tz) : null,

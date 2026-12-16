@@ -100,7 +100,7 @@ export const requireCounterSession = (opts: { auditCheckin?: boolean } = {}) =>
         await recordAttemptSafe({
           status, submittedScanId: submittedScanIdFrom(req.body), eventId: ev?.id, eventStatus: ev?.status,
           counterId: rows?.counter?.id, sessionId: rows?.sessionId,
-          operatorName: rows?.counter?.assignedOperator, deviceId: rows?.counter?.deviceId,
+          operatorName: rows?.counter?.assignedOperator,
           counterIdentifier: rows?.counter?.counterId, rejectionReason: message, attemptedAt: now,
         });
       }

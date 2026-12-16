@@ -52,7 +52,7 @@ checkin_attempts → attendees? counters? counter_sessions? events? entries?   (
 import_previews  (support table for persisted import state)
 ```
 * Parent FKs use `ON DELETE CASCADE`: deleting an attendee, counter, session, or event removes dependent entries and scan attempts.
-* `entries` and `checkin_attempts` carry **snapshots** (order id, name, operator, device, counter identifier), so later edits never rewrite history.
+* `entries` and `checkin_attempts` carry **snapshots** (order id, name, operator, counter identifier), so later edits never rewrite history.
 * **Audit update protection**: migration `0001_audit_immutability.sql` and `0003_cascade_deletes.sql` keep entries immutable and keep scan-attempt fields immutable except for the controlled admin status transitions to `NOT_PERMITTED` and back to `ACCEPTED`; deletes are allowed through cascading parent deletion.
 * A partial unique index on active event status guarantees that no more than one event is active. Entry and attempt rows reference the event active when the scan occurred.
 * `counters.is_enabled` (admin permission) and `counters.live_status` (is there a valid session right now) are separate and never conflated.
@@ -149,7 +149,7 @@ Success `201` (replay `200`):
 ```json
 { "success": true, "message": "Check-in successful",
   "data": { "attendee": { "orderId": "EVENT-00125", "name": "Alex Doe", "company": "…", "contactNo": "…", "registrationType": "VIP", "email": "…" },
-            "entry": { "id": "…", "eventId": "…", "counterId": "COUNTER_01", "deviceId": "DEVICE_01", "operator": "Operator 1", "scannedAt": "2026-11-20T10:30:00+05:30" },
+            "entry": { "id": "…", "eventId": "…", "counterId": "COUNTER_01", "operator": "Operator 1", "scannedAt": "2026-11-20T10:30:00+05:30" },
             "replayed": false } }
 ```
 
@@ -235,7 +235,7 @@ See [api-docs/events.md](./api-docs/events.md) for the complete event-management
 ## 11. Known limitations and assumptions
 
 * **Neon/Vercel not exercised live** (see above). Do a full Postman run against the deployed URL before the event.
-* **Device ID is an assigned label, not proof of physical identity.** It is recorded and snapshotted but a stolen password works from any device. Real device binding would need a pairing mechanism. Per-counter passwords, session revocation and one-session-per-counter are the mitigations.
+* Counters are not bound to a particular device. Per-counter passwords, session revocation and one-session-per-counter are the mitigations.
 * `bcryptjs` (pure-JS bcrypt, same hash format) is used instead of the native `bcrypt` package to avoid native-addon build problems on Vercel. Admin hashes from either library verify.
 * Excel parsing happens in memory: the 5 MB / 5000-row limits are the zip-bomb guard. Only the first worksheet is read.
 * Event dates are informational. Administrators control availability by activating or deactivating an event.

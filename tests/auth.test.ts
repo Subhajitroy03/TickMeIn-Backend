@@ -61,15 +61,15 @@ describe('counter login / logout / sessions', () => {
     expect(r.status).toBe(200);
     expect(r.body.data).toMatchObject({
       tokenType: 'Bearer',
-      counter: { counterId: 'COUNTER_01', deviceId: 'DEVICE_01', assignedOperator: 'Operator 1' },
+      counter: { counterId: 'COUNTER_01', assignedOperator: 'Operator 1' },
     });
+    expect(r.body.data.counter).not.toHaveProperty('deviceId');
     expect(r.body.data.session.expiresAt).toBeTruthy();
     expect(r.body.data.session.expiresInSeconds).toBeGreaterThan(0);
     expect(JSON.stringify(r.body)).not.toMatch(/password/i);
     expect(await liveStatus()).toBe('ACTIVE');
     const [s] = await db.select().from(counterSessions);
     expect(s.status).toBe('ACTIVE');
-    expect(s.deviceIdSnapshot).toBe('DEVICE_01');
     expect(s.operatorNameSnapshot).toBe('Operator 1');
   });
 
@@ -182,7 +182,8 @@ describe('counter login / logout / sessions', () => {
     const r = await api().post('/api/v1/checkins').set('Authorization', `Bearer ${t}`)
       .send({ scanId: attendee.scanId, idempotencyKey: 'key-spoof-0001', counterId: 'COUNTER_02', deviceId: 'DEVICE_02', operator: 'Mallory' });
     expect(r.status).toBe(201);
-    expect(r.body.data.entry).toMatchObject({ counterId: 'COUNTER_01', deviceId: 'DEVICE_01', operator: 'Operator 1' });
+    expect(r.body.data.entry).toMatchObject({ counterId: 'COUNTER_01', operator: 'Operator 1' });
+    expect(r.body.data.entry).not.toHaveProperty('deviceId');
   });
 
   it('GET /counters/me and /auth/counter/me return the session-derived profile without secrets', async () => {
@@ -190,6 +191,7 @@ describe('counter login / logout / sessions', () => {
     for (const url of ['/api/v1/counters/me', '/api/v1/auth/counter/me']) {
       const r = await asAdmin(t).get(url);
       expect(r.status).toBe(200);
+      expect(r.body.data.counter).not.toHaveProperty('deviceId');
       expect(r.body.data.counter.counterId).toBe('COUNTER_01');
       expect(r.body.data.event.codeFormat).toBe('BARCODE');
       expect(JSON.stringify(r.body)).not.toMatch(/password|\$2[aby]\$/i);

@@ -16,15 +16,15 @@ const pad = (n: number) => String(n).padStart(2, '0');
 async function main() {
   const event = await getEvent();
   const existing = new Set((await db.select({ c: counters.counterId }).from(counters)).map((r) => r.c));
-  const creds: string[] = ['counter_id,device_id,login_id,password,assigned_operator'];
+  const creds: string[] = ['counter_id,login_id,password,assigned_operator'];
   let created = 0;
   for (let i = 1; i <= COUNT; i++) {
     const counterId = `COUNTER_${pad(i)}`;
     if (existing.has(counterId)) continue;
     const password = generatePassword(16);
-    const row = { eventId: event.id, counterId, deviceId: `DEVICE_${pad(i)}`, loginId: `COUNTER_LOGIN_${pad(i)}`, assignedOperator: `Operator ${i}` };
+    const row = { eventId: event.id, counterId, loginId: `COUNTER_LOGIN_${pad(i)}`, assignedOperator: `Operator ${i}` };
     await db.insert(counters).values({ ...row, passwordHash: await hashPassword(password), isEnabled: true, liveStatus: 'INACTIVE' });
-    creds.push([row.counterId, row.deviceId, row.loginId, password, row.assignedOperator].join(','));
+    creds.push([row.counterId, row.loginId, password, row.assignedOperator].join(','));
     created++;
   }
   if (created > 0) {

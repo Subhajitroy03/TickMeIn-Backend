@@ -13,7 +13,6 @@ export interface AttemptInput {
   counterId?: string | null;
   sessionId?: string | null;
   operatorName?: string | null;
-  deviceId?: string | null;
   counterIdentifier?: string | null;
   eventStatus?: string | null;
   rejectionReason?: string | null;
@@ -35,7 +34,6 @@ export async function recordAttempt(dbOrTx: DbOrTx, a: AttemptInput) {
       counterId: a.counterId ?? null,
       sessionId: a.sessionId ?? null,
       operatorNameSnapshot: a.operatorName ?? null,
-      deviceIdSnapshot: a.deviceId ?? null,
       counterIdentifierSnapshot: a.counterIdentifier ?? null,
       eventStatusAtAttempt: a.eventStatus ?? null,
       rejectionReason: a.status === 'ACCEPTED' ? null : (a.rejectionReason ?? a.status),

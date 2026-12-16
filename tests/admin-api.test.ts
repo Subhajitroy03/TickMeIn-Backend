@@ -73,7 +73,7 @@ describe('attendee management', () => {
 describe('counter management', () => {
   it('creates counters (hash never exposed), lists, reads, updates, and rejects duplicates', async () => {
     const eventId = (await asAdmin(at).get('/api/v1/admin/events')).body.data[0].id as string;
-    const counterFields = { counterId: 'C-A', deviceId: 'D-A', loginId: 'L-A', password: 'Sup3rSecret!', assignedOperator: 'Op A' };
+    const counterFields = { counterId: 'C-A', loginId: 'L-A', password: 'Sup3rSecret!', assignedOperator: 'Op A' };
     const body = { eventId, ...counterFields };
     expect((await asAdmin(at).post('/api/v1/admin/counters').send(counterFields)).status).toBe(422);
     expect((await asAdmin(at).post('/api/v1/admin/counters')
@@ -81,19 +81,23 @@ describe('counter management', () => {
     const c = await asAdmin(at).post('/api/v1/admin/counters').send(body);
     expect(c.status).toBe(201);
     expect(c.body.data).toMatchObject({ counterId: 'C-A', isEnabled: true, liveStatus: 'INACTIVE' });
+    expect(c.body.data).not.toHaveProperty('deviceId');
     expect(JSON.stringify(c.body)).not.toMatch(/passwordHash|password_hash|\$2[aby]\$|Sup3rSecret/);
-    for (const field of ['counterId', 'deviceId', 'loginId'] as const) {
-      const dup = await asAdmin(at).post('/api/v1/admin/counters').send({ ...body, counterId: 'C-B', deviceId: 'D-B', loginId: 'L-B', [field]: body[field] });
+    for (const field of ['counterId', 'loginId'] as const) {
+      const dup = await asAdmin(at).post('/api/v1/admin/counters').send({ ...body, counterId: 'C-B', loginId: 'L-B', [field]: body[field] });
       expect(dup.status).toBe(409);
     }
     const id = c.body.data.id;
-    const u = await asAdmin(at).put(`/api/v1/admin/counters/${id}`).send({ deviceId: 'D-NEW', assignedOperator: 'Op Z' });
-    expect(u.body.data).toMatchObject({ deviceId: 'D-NEW', assignedOperator: 'Op Z' });
+    const u = await asAdmin(at).put(`/api/v1/admin/counters/${id}`).send({ assignedOperator: 'Op Z' });
+    expect(u.body.data).toMatchObject({ assignedOperator: 'Op Z' });
+    expect(u.body.data).not.toHaveProperty('deviceId');
     const g = await asAdmin(at).get(`/api/v1/admin/counters/${id}`);
     expect(g.body.data.totalEntries).toBe(0);
     const l = await asAdmin(at).get('/api/v1/admin/counters');
     expect(l.body.data.items).toHaveLength(1);
     expect(JSON.stringify(l.body)).not.toMatch(/passwordHash|\$2[aby]\$/);
+    expect(JSON.stringify(l.body)).not.toMatch(/deviceId|device_id/i);
+    expect((await asAdmin(at).get('/api/v1/admin/counters?sortBy=deviceId')).status).toBe(422);
     expect((await asAdmin(at).post('/api/v1/admin/counters').send({ ...body, counterId: 'x', password: 'short' })).status).toBe(422);
     expect((await asAdmin(at).get('/api/v1/admin/counters/not-a-uuid')).status).toBe(422);
     expect((await asAdmin(at).get('/api/v1/admin/counters/00000000-0000-4000-8000-000000000000')).status).toBe(404);

@@ -137,8 +137,8 @@ for the dashboard / session countdown.
 - **Every protected request re-validates the session in the database.** The token alone is not
   enough: the session must still be `ACTIVE`, not expired, and its `jti` must match. This means
   admin logout/disable/password-reset/expiry takes effect immediately.
-- Counter identity (counter id, device id, operator) is taken **only from the session**. If the app
-  sends `counterId`, `deviceId`, or `operator` in a request body, they are ignored.
+- Counter identity (counter id and operator) is taken **only from the session**. If the app sends
+  `counterId` or `operator` in a request body, they are ignored. The backend does not track a device ID.
 - There is **no refresh token**. When the session expires or is revoked, log in again.
 - The session has a **fixed expiry** (default 14 hours from login). Activity does not extend it.
   Use `session.expiresInSeconds` from the login response or `session.expiresAt` from `/counters/me`
@@ -193,7 +193,6 @@ Success: `200 OK`
     "counter": {
       "id": "3f6c1d2e-8a4b-4c5d-9e0f-1a2b3c4d5e6f",
       "counterId": "COUNTER_01",
-      "deviceId": "DEVICE_01",
       "eventId": "8b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b",
       "assignedOperator": "Operator 1"
     },
@@ -211,8 +210,7 @@ Success: `200 OK`
 
 Notes:
 
-- `counter.id` is the internal UUID. The app normally displays `counterId`, `deviceId`, and
-  `assignedOperator`.
+- `counter.id` is the internal UUID. The app normally displays `counterId` and `assignedOperator`.
 - Session timestamps (`loginAt`, `lastActivityAt`, `expiresAt`) are **UTC ISO-8601 with `Z`**.
 - `expiresInSeconds` is computed at response time and is convenient for a local countdown. Still
   treat the server as authoritative: a `401 COUNTER_INACTIVE` always means "go to login".
@@ -263,7 +261,6 @@ Success: `200 OK`
       "id": "3f6c1d2e-8a4b-4c5d-9e0f-1a2b3c4d5e6f",
       "eventId": "8b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b",
       "counterId": "COUNTER_01",
-      "deviceId": "DEVICE_01",
       "assignedOperator": "Operator 1",
       "isEnabled": true,
       "liveStatus": "ACTIVE",
@@ -668,7 +665,6 @@ Success (new entry): `201 Created`
       "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
       "eventId": "8b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b",
       "counterId": "COUNTER_01",
-      "deviceId": "DEVICE_01",
       "operator": "Operator 1",
       "scannedAt": "2026-11-20T10:30:00+05:30"
     },
@@ -685,7 +681,7 @@ Success (idempotent replay of the same key): `200 OK`
   "message": "Check-in already processed (idempotent replay)",
   "data": {
     "attendee": { "orderId": "EVENT-00001", "scanId": "K7M2QX9P4R", "name": "Alex Doe", "customValues": {}, "company": "Acme", "contactNo": "9876543210", "registrationType": "VIP", "email": "alex@example.com", "mealPreference": "VEG" },
-    "entry": { "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "eventId": "8b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b", "counterId": "COUNTER_01", "deviceId": "DEVICE_01", "operator": "Operator 1", "scannedAt": "2026-11-20T10:30:00+05:30" },
+    "entry": { "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "eventId": "8b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b", "counterId": "COUNTER_01", "operator": "Operator 1", "scannedAt": "2026-11-20T10:30:00+05:30" },
     "replayed": true
   }
 }
@@ -713,8 +709,8 @@ Field notes:
   fields only if your UI understands them; otherwise ignore the object.
 - `data.attendee.company`, `contactNo`, `registrationType`, `email`, `mealPreference` may be `null`.
   `name`, `orderId`, and `scanId` are always present.
-- `data.entry.counterId`, `deviceId`, and `operator` are **human-readable snapshot strings**
-  (`COUNTER_01`, `DEVICE_01`, `Operator 1`), not UUIDs. They come from the session, not the request.
+- `data.entry.counterId` and `operator` are **human-readable snapshot strings**
+  (`COUNTER_01`, `Operator 1`), not UUIDs. They come from the session, not the request.
 - `data.entry.eventId` is the event UUID.
 - The response intentionally contains no "present/absent" or attendance-status field. A successful
   entry **is** the check-in.
@@ -809,7 +805,6 @@ Response header: `Cache-Control: no-store`
         "eventId": "8b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b",
         "eventStatusAtAttempt": "ACTIVE",
         "counterId": "COUNTER_01",
-        "deviceId": "DEVICE_01",
         "operator": "Operator 1",
         "entryId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
         "attemptedAt": "2026-11-20T10:30:00+05:30",
@@ -828,7 +823,6 @@ Response header: `Cache-Control: no-store`
         "eventId": "8b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b",
         "eventStatusAtAttempt": "ACTIVE",
         "counterId": "COUNTER_01",
-        "deviceId": "DEVICE_01",
         "operator": "Operator 1",
         "entryId": null,
         "attemptedAt": "2026-11-20T10:29:10+05:30",
@@ -908,7 +902,6 @@ With an entry:
       "orderId": "EVENT-00001",
       "attendeeName": "Alex Doe",
       "counterId": "COUNTER_01",
-      "deviceId": "DEVICE_01",
       "operator": "Operator 1",
       "scannedAt": "2026-11-20T10:30:00+05:30"
     }
@@ -1135,7 +1128,6 @@ Rules:
 |---|---|---|
 | `id` | UUID | Internal counter id. Not for display. |
 | `counterId` | string (≤50) | Human counter identifier, e.g. `COUNTER_01`. |
-| `deviceId` | string (≤100) | Assigned device identifier. |
 | `eventId` | UUID | Event the counter belongs to. |
 | `assignedOperator` | string (≤150) | Operator name snapshot. |
 
@@ -1189,7 +1181,6 @@ It deliberately omits `loginId` and `allowMultipleSessions`.
 | `data.entry.id` | UUID | Entry transaction id (idempotency anchor). |
 | `data.entry.eventId` | UUID | Event id. |
 | `data.entry.counterId` | string | Counter identifier snapshot. |
-| `data.entry.deviceId` | string | Device identifier snapshot. |
 | `data.entry.operator` | string | Operator name snapshot. |
 | `data.entry.scannedAt` | event-time ISO | Server commit time. |
 | `data.replayed` | boolean | `true` for an idempotent replay. |
@@ -1217,7 +1208,6 @@ It deliberately omits `loginId` and `allowMultipleSessions`.
 | `eventId` | UUID / null | Event context. |
 | `eventStatusAtAttempt` | `ACTIVE` / `INACTIVE` / null | Event status at scan time. |
 | `counterId` | string | Counter identifier snapshot. |
-| `deviceId` | string | Device snapshot. |
 | `operator` | string | Operator snapshot. |
 | `entryId` | UUID / null | Entry created by an accepted attempt. |
 | `attemptedAt` | event-time ISO | Attempt time. |
@@ -1230,7 +1220,7 @@ It deliberately omits `loginId` and `allowMultipleSessions`.
 `contactNo`, `registrationType`, `email`, `mealPreference`.
 
 `data.entry` is the standard entry DTO: `id`, `attendeeId`, `eventId`, `orderId`, `attendeeName`,
-`counterId`, `deviceId`, `operator`, `scannedAt`.
+`counterId`, `operator`, `scannedAt`.
 
 ---
 
@@ -1302,11 +1292,10 @@ curl -X POST "https://<host>/api/v1/auth/counter/logout" \
 2. Store the token in platform secure storage. Never in plain preferences, files, or logs.
 3. Do not log request/response bodies for login, attendee lookup, or check-in success. They contain
    passwords in the login case and attendee PII in the others.
-4. Clear token, cached attendee list, and any cached attendee details on logout, on `401`, and when
-   the app detects the device is no longer assigned to the counter.
+4. Clear token, cached attendee list, and any cached attendee details on logout and on `401`.
 5. Do not send counter identity in request bodies. The server ignores it and uses the session.
-6. If the device is lost, the administrator must disable the counter or reset its password. Both
-   revoke active sessions immediately. The app cannot revoke another device's session.
+6. If a device is lost, the administrator should disable the counter or reset its password. Both
+   revoke active sessions immediately. The app cannot revoke another session.
 7. Avoid screenshots of attendee details on shared devices if your threat model requires it.
 8. The attendee lookup and success responses contain personal data. Do not upload them to analytics
    or crash-reporting services.

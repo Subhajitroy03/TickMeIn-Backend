@@ -8,7 +8,6 @@ export const idParam = z.object({ id: z.string().uuid() });
 export const createCounterSchema = z.object({
   eventId: z.string().uuid(),
   counterId: ident(50),
-  deviceId: ident(100),
   loginId: ident(100),
   password,
   assignedOperator: ident(150),
@@ -19,7 +18,6 @@ export const createCounterSchema = z.object({
 export const updateCounterSchema = z.object({
   eventId: z.string().uuid().optional(),
   counterId: ident(50).optional(),
-  deviceId: ident(100).optional(),
   loginId: ident(100).optional(),
   assignedOperator: ident(150).optional(),
   allowMultipleSessions: z.boolean().optional(),
@@ -33,7 +31,7 @@ export const listCountersQuery = paginationSchema.extend({
   q: z.string().trim().max(100).optional(),
   isEnabled: z.enum(['true', 'false']).optional(),
   liveStatus: z.enum(['ACTIVE', 'INACTIVE']).optional(),
-  sortBy: z.enum(['counterId', 'deviceId', 'assignedOperator', 'createdAt']).default('counterId'),
+  sortBy: z.enum(['counterId', 'assignedOperator', 'createdAt']).default('counterId'),
   sortOrder: sortOrderSchema.default('asc'),
 });
 

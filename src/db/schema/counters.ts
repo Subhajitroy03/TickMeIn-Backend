@@ -6,7 +6,6 @@ export const counters = pgTable('counters', {
   id: uuid('id').primaryKey().defaultRandom(),
   eventId: uuid('event_id').notNull().references(() => events.id, { onDelete: 'restrict' }),
   counterId: varchar('counter_id', { length: 50 }).notNull().unique(),
-  deviceId: varchar('device_id', { length: 100 }).notNull().unique(),
   loginId: varchar('login_id', { length: 100 }).notNull().unique(),
   passwordHash: varchar('password_hash', { length: 100 }).notNull(),
   assignedOperator: varchar('assigned_operator', { length: 150 }).notNull(),

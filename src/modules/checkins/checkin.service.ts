@@ -43,7 +43,7 @@ export const rejectionBody = (status: RejectionStatus) => ({
 
 function successBody(
   a: { orderId: string; scanId: string; name: string; customValues: Record<string, unknown>; company: string | null; contactNo: string | null; registrationType: string | null; email: string | null; mealPreference: string | null },
-  e: { id: string; eventId: string; counterIdentifier: string; deviceId: string; operator: string; scannedAt: Date },
+  e: { id: string; eventId: string; counterIdentifier: string; operator: string; scannedAt: Date },
   tz: string, replayed: boolean,
 ) {
   return {
@@ -51,7 +51,7 @@ function successBody(
     message: replayed ? 'Check-in already processed (idempotent replay)' : 'Check-in successful',
     data: {
       attendee: { orderId: a.orderId, scanId: a.scanId, name: a.name, customValues: a.customValues, company: a.company, contactNo: a.contactNo, registrationType: a.registrationType, email: a.email, mealPreference: a.mealPreference },
-      entry: { id: e.id, eventId: e.eventId, counterId: e.counterIdentifier, deviceId: e.deviceId, operator: e.operator, scannedAt: formatInTimeZone(e.scannedAt, tz) },
+      entry: { id: e.id, eventId: e.eventId, counterId: e.counterIdentifier, operator: e.operator, scannedAt: formatInTimeZone(e.scannedAt, tz) },
       replayed,
     },
   };
@@ -76,7 +76,7 @@ async function findReplay(input: Pick<Input, 'counterUuid' | 'idempotencyKey'>):
     httpStatus: 200, replayed: true,
     body: successBody(
       { orderId: e.orderIdSnapshot, scanId: a.scanId, name: e.attendeeNameSnapshot, customValues: a.customValues, company: a.company, contactNo: a.contactNo, registrationType: a.registrationType, email: a.email, mealPreference: a.mealPreference },
-      { id: e.id, eventId: e.eventId, counterIdentifier: e.counterIdentifierSnapshot, deviceId: e.deviceIdSnapshot, operator: e.operatorNameSnapshot, scannedAt: e.scannedAt },
+      { id: e.id, eventId: e.eventId, counterIdentifier: e.counterIdentifierSnapshot, operator: e.operatorNameSnapshot, scannedAt: e.scannedAt },
       tz, true),
   };
 }
@@ -113,7 +113,7 @@ async function runCheckin(tx: Tx, input: Input): Promise<CheckinOutcome> {
 
   const base = {
     submittedScanId: input.scanId, counterId: counter.id, sessionId: session?.id ?? null,
-    operatorName: counter.assignedOperator, deviceId: counter.deviceId, counterIdentifier: counter.counterId,
+    operatorName: counter.assignedOperator, counterIdentifier: counter.counterId,
     eventId: event?.id ?? null, eventStatus: event?.status ?? null, attemptedAt: now,
   };
   const reject = async (status: RejectionStatus, extra: { reason?: string } = {}): Promise<CheckinOutcome> => {
@@ -146,7 +146,7 @@ async function runCheckin(tx: Tx, input: Input): Promise<CheckinOutcome> {
   const [entry] = await tx.insert(entries).values({
     attendeeId: attendee.id, counterId: counter.id, eventId: event.id, sessionId: session.id,
     orderIdSnapshot: attendee.orderId, attendeeNameSnapshot: attendee.name,
-    operatorNameSnapshot: counter.assignedOperator, deviceIdSnapshot: counter.deviceId, counterIdentifierSnapshot: counter.counterId,
+    operatorNameSnapshot: counter.assignedOperator, counterIdentifierSnapshot: counter.counterId,
     idempotencyKey: input.idempotencyKey, scannedAt: now,
   }).returning();
   await recordAttempt(tx, { ...base, submittedOrderId: attendee.orderId, status: 'ACCEPTED',
@@ -156,7 +156,7 @@ async function runCheckin(tx: Tx, input: Input): Promise<CheckinOutcome> {
     httpStatus: 201, replayed: false,
     body: successBody(
       { orderId: attendee.orderId, scanId: attendee.scanId, name: attendee.name, customValues: attendee.customValues, company: attendee.company, contactNo: attendee.contactNo, registrationType: attendee.registrationType, email: attendee.email, mealPreference: attendee.mealPreference },
-      { id: entry.id, eventId: event.id, counterIdentifier: counter.counterId, deviceId: counter.deviceId, operator: counter.assignedOperator, scannedAt: now },
+      { id: entry.id, eventId: event.id, counterIdentifier: counter.counterId, operator: counter.assignedOperator, scannedAt: now },
       event.timezone, false),
   };
 }

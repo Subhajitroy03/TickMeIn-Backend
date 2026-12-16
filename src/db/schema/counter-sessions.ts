@@ -11,7 +11,6 @@ export const counterSessions = pgTable(
     eventId: uuid('event_id').notNull().references(() => events.id, { onDelete: 'restrict' }),
     /** JWT id of the issued token. Only the jti is stored, never the token itself. */
     tokenJti: varchar('token_jti', { length: 64 }).notNull().unique(),
-    deviceIdSnapshot: varchar('device_id_snapshot', { length: 100 }).notNull(),
     operatorNameSnapshot: varchar('operator_name_snapshot', { length: 150 }).notNull(),
     loginIp: varchar('login_ip', { length: 64 }),
     loginAt: timestamp('login_at', { withTimezone: true }).notNull().defaultNow(),

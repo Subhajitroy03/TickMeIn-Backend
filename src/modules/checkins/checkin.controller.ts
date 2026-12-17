@@ -3,10 +3,17 @@ import { sendSuccess } from '../../utils/response';
 import { checkinHistory, lastAcceptedEntry, listAttendeeOrderIds, processCheckin } from './checkin.service';
 
 export const createCheckin = asyncHandler(async (req, res) => {
-  const { counter, session } = req.counterCtx!;
+  const auth = req.auth!;
   const { scanId, eventId, idempotencyKey } = req.body as { scanId: string; eventId?: string; idempotencyKey: string };
 
-  const out = await processCheckin({ counterUuid: counter.id, sessionId: session.id, scanId, eventId, idempotencyKey });
+  const out = await processCheckin({
+    counterUuid: auth.sub,
+    sessionId: auth.sid,
+    tokenJti: auth.jti,
+    scanId,
+    eventId,
+    idempotencyKey,
+  });
   return res.status(out.httpStatus).json(out.body);
 });
 

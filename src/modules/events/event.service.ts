@@ -55,6 +55,8 @@ export async function updateEvent(id: string, input: { eventName?: string; event
 export async function setEventStatus(id: string, status: 'ACTIVE' | 'INACTIVE') {
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(24112026)`);
+    // Block new RowShareLock (SELECT ... FOR SHARE) check-ins FIFO so continuous scans cannot starve updates.
+    await tx.execute(sql`LOCK TABLE events IN EXCLUSIVE MODE`);
     const event = await getEventById(id, tx);
     if (status === 'ACTIVE') {
       await tx.update(events).set({ status: 'INACTIVE' })

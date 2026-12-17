@@ -5,9 +5,9 @@ import { attendeeOrderIds, createCheckin, history, lastAccepted } from './checki
 import { checkinSchema, historyQuery, manualCheckinSchema } from './checkin.schemas';
 
 export const checkinRoutes = Router();
-// Failures that identify a counter (disabled / logged-out / expired session) are audited as attempts.
-checkinRoutes.post('/', authenticateToken, authorize('counter'), requireCounterSession({ auditCheckin: true }), validate({ body: checkinSchema }), createCheckin);
-checkinRoutes.post('/manual', authenticateToken, authorize('counter'), requireCounterSession({ auditCheckin: true }), validate({ body: manualCheckinSchema }), createCheckin);
+// Counter session, event, replay, and attendee checks run inside the check-in transaction (no duplicate middleware query).
+checkinRoutes.post('/', authenticateToken, authorize('counter'), validate({ body: checkinSchema }), createCheckin);
+checkinRoutes.post('/manual', authenticateToken, authorize('counter'), validate({ body: manualCheckinSchema }), createCheckin);
 checkinRoutes.get('/attendees', authenticateToken, authorize('counter'), requireCounterSession(), attendeeOrderIds);
 checkinRoutes.get('/history', authenticateToken, authorize('counter'), requireCounterSession(), validate({ query: historyQuery }), history);
 checkinRoutes.get('/last-accepted', authenticateToken, authorize('counter'), requireCounterSession(), lastAccepted);

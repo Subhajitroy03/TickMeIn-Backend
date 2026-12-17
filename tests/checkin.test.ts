@@ -1,8 +1,8 @@
 import { Pool } from 'pg';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { db } from '../src/config/database';
-import { attendees, checkinAttempts, counters, entries, events } from '../src/db/schema';
+import { attendees, checkinAttempts, counterSessions, counters, entries, events } from '../src/db/schema';
 import {
   AFTER_EVENT, BEFORE_EVENT, activeDay1Fixture, adminToken, api, asAdmin, loginToken, makeAttendee,
   makeCounter, moveClock, scan, setEvent, unpinClock,
@@ -379,5 +379,97 @@ describe('event activation concurrency', () => {
 
     expect(r.status).toBe(200);
     expect(r.body.data).toEqual({ attendee: null, entry: null });
+  });
+
+  it('blocks replay for disabled, logged-out, or expired counters and updates stale lastActivityAt without deadlock', async () => {
+    const first = await scan(token, 'EVENT-00001', 'auth-replay-key-1');
+    expect(first.status).toBe(201);
+
+    // Advance clock >30s so lastActivityAt is stale; concurrent scans must still succeed cleanly without deadlock.
+    moveClock('2026-11-20T10:31:00+05:30');
+    const [s1, s2] = await Promise.all([
+      scan(token, 'EVENT-00001', 'stale-touch-key-1'),
+      scan(token, 'EVENT-00001', 'stale-touch-key-2'),
+    ]);
+    expect([s1.status, s2.status]).toEqual([201, 201]);
+    const [sessAfterTouch] = await db.select().from(counterSessions);
+    expect(sessAfterTouch.lastActivityAt.toISOString()).toBe('2026-11-20T05:01:00.000Z');
+
+    // Replay still succeeds while counter/session remain valid (even if event is later deactivated).
+    await setEventStatusDb('INACTIVE');
+    const validReplay = await scan(token, 'EVENT-00001', 'auth-replay-key-1');
+    expect(validReplay.status).toBe(200);
+    expect(validReplay.body.data.replayed).toBe(true);
+    expect(validReplay.body.data.entry.id).toBe(first.body.data.entry.id);
+
+    // Disabled counter cannot replay a previously accepted key.
+    await db.update(counters).set({ isEnabled: false });
+    const disabledReplay = await scan(token, 'EVENT-00001', 'auth-replay-key-1');
+    expect(disabledReplay.status).toBe(403);
+    expect(disabledReplay.body.error.code).toBe('COUNTER_DISABLED');
+
+    // Logged-out counter cannot replay a previously accepted key.
+    await db.update(counters).set({ isEnabled: true });
+    await api().post('/api/v1/auth/counter/logout').set('Authorization', `Bearer ${token}`).expect(200);
+    const loggedOutReplay = await scan(token, 'EVENT-00001', 'auth-replay-key-1');
+    expect(loggedOutReplay.status).toBe(401);
+    expect(loggedOutReplay.body.error.code).toBe('COUNTER_INACTIVE');
+  });
+
+  it('simultaneous scan of the same attendee by two counters preserves repeat-scan rule with matching audit rows', async () => {
+    await makeCounter(2);
+    const t2 = await loginToken(2);
+    const [r1, r2] = await Promise.all([
+      scan(token, 'EVENT-00001', 'two-counter-key-1'),
+      scan(t2, 'EVENT-00001', 'two-counter-key-2'),
+    ]);
+    expect([r1.status, r2.status]).toEqual([201, 201]);
+    expect(r1.body.data.entry.id).not.toBe(r2.body.data.entry.id);
+    const entryRows = await db.select().from(entries);
+    const attemptRows = (await db.select().from(checkinAttempts)).filter((a) => a.status === 'ACCEPTED');
+    expect(entryRows).toHaveLength(2);
+    expect(attemptRows).toHaveLength(2);
+  });
+
+  it('rolls back entry creation atomically if the audit insert fails in the writable CTE', async () => {
+    const [sess] = await db.select().from(counterSessions);
+    await expect(db.transaction(async (tx) => {
+      await tx.execute(sql`
+        WITH new_entry AS (
+          INSERT INTO entries (
+            attendee_id, counter_id, event_id, session_id,
+            order_id_snapshot, attendee_name_snapshot,
+            operator_name_snapshot, counter_identifier_snapshot,
+            idempotency_key, scanned_at
+          ) VALUES (
+            ${fixture.attendee.id}, ${fixture.counter.id}, ${fixture.attendee.eventId}, ${sess.id},
+            ${fixture.attendee.orderId}, ${fixture.attendee.name},
+            ${fixture.counter.assignedOperator}, ${fixture.counter.counterId},
+            'rollback-cte-key-1', now()
+          )
+          RETURNING id, scanned_at
+        ),
+        new_attempt AS (
+          INSERT INTO checkin_attempts (
+            status, submitted_order_id, submitted_scan_id, attendee_id,
+            event_id, counter_id, session_id,
+            operator_name_snapshot, counter_identifier_snapshot,
+            event_status_at_attempt, rejection_reason,
+            idempotency_key, entry_id, attempted_at
+          )
+          SELECT
+            'ACCEPTED', ${fixture.attendee.orderId}, ${fixture.attendee.scanId}, ${fixture.attendee.id},
+            '00000000-0000-4000-8000-000000000099'::uuid, ${fixture.counter.id}, ${sess.id},
+            ${fixture.counter.assignedOperator}, ${fixture.counter.counterId},
+            'ACTIVE', NULL,
+            'rollback-cte-key-1', new_entry.id, new_entry.scanned_at
+          FROM new_entry
+          RETURNING id
+        )
+        SELECT id FROM new_entry
+      `);
+    })).rejects.toThrow();
+    expect(await entryCount()).toBe(0);
+    expect(await db.select().from(checkinAttempts)).toHaveLength(0);
   });
 });

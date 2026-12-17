@@ -1,0 +1,120 @@
+{
+  "runId": "F61ZG",
+  "config": {
+    "profile": "extreme",
+    "baseUrl": "https://your-staging.vercel.app",
+    "eventId": null,
+    "adminEmail": "admin@example.com",
+    "attendees": 5000,
+    "counters": 100,
+    "setupConcurrency": 15,
+    "herd": 1500,
+    "retryGroups": 100,
+    "mixed": 10000,
+    "mixedConcurrency": 200,
+    "pollers": 10,
+    "lookupMax": 60,
+    "ramp": [
+      20,
+      50,
+      100,
+      150,
+      200
+    ],
+    "rampRequests": 250,
+    "soakSec": 60,
+    "soakConcurrency": 25,
+    "thinkMs": 0,
+    "p95Ms": 2000,
+    "allowErrors": 0,
+    "timeoutMs": 30000,
+    "manageEvent": true,
+    "skipRamp": false,
+    "skipDeactivation": false,
+    "cleanup": true,
+    "confirm": true,
+    "reportFile": "load-test-report-F61ZG.json"
+  },
+  "eventId": null,
+  "phases": [
+    {
+      "name": "warm-up",
+      "t0": 31.0628,
+      "maxInflight": 1,
+      "sec": 0.4650992
+    },
+    {
+      "name": "setup",
+      "t0": 496.1742,
+      "maxInflight": 1,
+      "sec": 0.06080760000000004
+    },
+    {
+      "name": "cleanup",
+      "t0": 556.9901,
+      "maxInflight": 0,
+      "sec": 0.00014139999999997598
+    }
+  ],
+  "rampResults": [],
+  "table": [
+    {
+      "phase": "warm-up",
+      "label": "GET /health (warm-up)",
+      "n": 3,
+      "rps": 6.5,
+      "unexpected": 3,
+      "errPct": 100,
+      "avg": 155,
+      "p50": 156,
+      "p90": 265,
+      "p95": 265,
+      "p99": 265,
+      "max": 265,
+      "avgKB": 0.1,
+      "maxKB": 0.1,
+      "byStatus": {
+        "404": 3
+      }
+    },
+    {
+      "phase": "setup",
+      "label": "POST /auth/admin/login",
+      "n": 1,
+      "rps": 16.4,
+      "unexpected": 1,
+      "errPct": 100,
+      "avg": 60,
+      "p50": 60,
+      "p90": 60,
+      "p95": 60,
+      "p99": 60,
+      "max": 60,
+      "avgKB": 0.1,
+      "maxKB": 0.1,
+      "byStatus": {
+        "404": 1
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "No server errors / timeouts (5xx, network): 0 (allowed 0)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No other unexpected responses (4xx incl. 429): 4",
+      "pass": false,
+      "detail": "GET /health (warm-up) -> 404:null; POST /auth/admin/login -> 404:null"
+    },
+    {
+      "name": "Scan p95 latency in phases A/D/E 0 ms <= 2000 ms",
+      "pass": true,
+      "detail": "p50 0, p99 0, max 0 (n=0)"
+    }
+  ],
+  "deactivation": null,
+  "idempotencyFailures": [],
+  "fatal": "Admin login failed: 404 null "
+}

@@ -77,4 +77,4 @@ export const dispatchOutbox = asyncHandler(async (req, res) =>
   sendSuccess(res, await dispatchOutboxEvents(req.body), 'Pending outbox events dispatched'));
 
 export const reconcileCampaign = asyncHandler(async (req, res) =>
-  sendSuccess(res, await reconcileMailSystem({ campaignId: req.params.campaignId }), 'Campaign state reconciled'));
+  sendSuccess(res, await reconcileMailSystem({ eventId: req.params.eventId, campaignId: req.params.campaignId }), 'Campaign state reconciled'));

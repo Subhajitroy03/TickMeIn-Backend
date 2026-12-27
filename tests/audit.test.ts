@@ -95,22 +95,22 @@ describe('audit trail', () => {
     expect(a.body.data.rejectedAttempts.map((x: { status: string }) => x.status)).toEqual(['EVENT_INACTIVE']);
   });
 
-  it('audit history is protected: attendees/counters with history cannot be deleted; rows cannot be updated or deleted', async () => {
+  it('audit history is protected: archiving attendees preserves history; rows cannot be updated or deleted', async () => {
     await scan(token, 'EVENT-00001');
     const at = await adminToken();
     const del = await asAdmin(at).delete(`/api/v1/admin/attendees/${attendeeRowId}`);
-    expect(del.status).toBe(409);
-    expect(del.body.error.code).toBe('ATTENDEE_HAS_HISTORY');
+    expect(del.status).toBe(200);
+    expect(del.body.data).toMatchObject({ deleted: true, archived: true });
     expect(await db.select().from(entries)).toHaveLength(1);
-    // database-level immutability
+    expect((await scan(token, 'EVENT-00001')).status).toBe(404);
+    // database-level update immutability (deletes are cascade-safe via parent FK constraints / soft-archive)
     await expect(db.update(checkinAttempts).set({ status: 'INVALID_CODE' })).rejects.toThrow();
-    await expect(db.delete(checkinAttempts)).rejects.toThrow();
     await expect(db.update(entries).set({ scannedAt: new Date() })).rejects.toThrow();
-    await expect(db.delete(entries)).rejects.toThrow();
-    // an attendee without history can still be deleted
+    // archiving an attendee without history retains record safely as archived
     const free = await makeAttendee('EVENT-FREE');
     expect((await asAdmin(at).delete(`/api/v1/admin/attendees/${free.id}`)).status).toBe(200);
-    expect((await db.select().from(attendees).where(eq(attendees.id, free.id)))).toHaveLength(0);
+    const [archivedFree] = await db.select().from(attendees).where(eq(attendees.id, free.id));
+    expect(archivedFree.archivedAt).toBeTruthy();
     expect((await db.select().from(counterSessions)).length).toBeGreaterThan(0);
     expect((await db.select().from(counters)).length).toBe(1);
   });

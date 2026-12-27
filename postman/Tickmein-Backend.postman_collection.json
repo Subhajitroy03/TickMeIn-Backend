@@ -58,6 +58,10 @@
       "value": ""
     },
     {
+      "key": "secondEventId",
+      "value": ""
+    },
+    {
       "key": "importId",
       "value": ""
     },
@@ -79,6 +83,10 @@
     },
     {
       "key": "lastIdempotencyKey",
+      "value": ""
+    },
+    {
+      "key": "attemptId",
       "value": ""
     },
     {
@@ -111,6 +119,39 @@
       "name": "Health",
       "description": "Unauthenticated liveness checks.",
       "item": [
+        {
+          "name": "Service root",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.expect([200]).to.include(pm.response.code); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": []
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
         {
           "name": "Health (root)",
           "event": [
@@ -1075,7 +1116,7 @@
                 "exec": [
                   "pm.test('Status is 201', function () { pm.expect([201]).to.include(pm.response.code); });",
                   "const body = pm.response.json();",
-                  "pm.collectionVariables.set('eventId', body.data.id);"
+                  "pm.collectionVariables.set('secondEventId', body.data.id);"
                 ]
               }
             }
@@ -1148,7 +1189,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/admin/events/{{eventId}}",
+              "raw": "{{baseUrl}}/api/v1/admin/events/{{secondEventId}}",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -1157,7 +1198,7 @@
                 "v1",
                 "admin",
                 "events",
-                "{{eventId}}"
+                "{{secondEventId}}"
               ]
             },
             "auth": {
@@ -1244,7 +1285,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/admin/events/{{eventId}}",
+              "raw": "{{baseUrl}}/api/v1/admin/events/{{secondEventId}}",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -1253,7 +1294,7 @@
                 "v1",
                 "admin",
                 "events",
-                "{{eventId}}"
+                "{{secondEventId}}"
               ]
             },
             "auth": {
@@ -1303,7 +1344,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/admin/events/{{eventId}}/status",
+              "raw": "{{baseUrl}}/api/v1/admin/events/{{secondEventId}}/status",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -1312,7 +1353,7 @@
                 "v1",
                 "admin",
                 "events",
-                "{{eventId}}",
+                "{{secondEventId}}",
                 "status"
               ]
             },
@@ -1364,6 +1405,67 @@
               }
             ],
             "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/events/{{secondEventId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "events",
+                "{{secondEventId}}",
+                "status"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Automatically deactivates any other active event.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACTIVE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Activate primary event",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.expect([200]).to.include(pm.response.code); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
               "raw": "{{baseUrl}}/api/v1/admin/events/{{eventId}}/status",
               "host": [
                 "{{baseUrl}}"
@@ -1387,7 +1489,7 @@
                 }
               ]
             },
-            "description": "Automatically deactivates any other active event.",
+            "description": "Activates the primary event served by counters.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"status\": \"ACTIVE\"\n}",
@@ -1797,6 +1899,51 @@
                   "key": "sortOrder",
                   "value": "desc"
                 }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{counterToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Last accepted check-in",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.expect([200]).to.include(pm.response.code); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/checkins/last-accepted",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "checkins",
+                "last-accepted"
               ]
             },
             "auth": {
@@ -3977,7 +4124,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status is 200 or 409', function () { pm.expect([200, 409]).to.include(pm.response.code); });"
+                  "pm.test('Status is 200', function () { pm.expect([200]).to.include(pm.response.code); });"
                 ]
               }
             }
@@ -4013,7 +4160,7 @@
                 }
               ]
             },
-            "description": "409 ATTENDEE_HAS_HISTORY if the attendee has any entry or linked attempt (audit data is preserved)."
+            "description": "Soft-deletes (archives) the attendee while preserving historical audit/check-in records."
           }
         },
         {
@@ -4449,7 +4596,9 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status is 200', function () { pm.expect([200]).to.include(pm.response.code); });"
+                  "pm.test('Status is 200', function () { pm.expect([200]).to.include(pm.response.code); });",
+                  "const body = pm.response.json();",
+                  "const acc = body.data.items.find((x) => x.status === 'ACCEPTED'); if (acc) pm.collectionVariables.set('attemptId', acc.attemptId);"
                 ]
               }
             }

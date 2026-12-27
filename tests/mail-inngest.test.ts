@@ -785,5 +785,22 @@ describe('Campaign editing, progress reporting, concurrent claiming, and step-le
       throwOnConflict: false,
     });
     expect(staleGenLock.kind).toBe('stale_generation');
+
+    // 4. Retrying a FAILED recipient previously marked MARK_FAILED clears resolvedAt and allows delivery
+    await db.update(emailDailyQuotas).set({ acceptedCount: 100, unknownCount: 0 }).where(eq(emailDailyQuotas.id, quota1.id));
+    const retryRes = await asAdmin(at).post(mailUrl(`/campaigns/${cid1}/retry`)).send({
+      includePermanent: true,
+      autoStart: true,
+    });
+    expect(retryRes.status).toBe(200);
+    const retryProc = await asAdmin(at).post(mailUrl(`/campaigns/${cid1}/process`)).send({ batchSize: 10 });
+    expect(retryProc.status).toBe(200);
+    expect(retryProc.body.data.status).toBe('COMPLETED');
+    expect(retryProc.body.data.totalAccepted).toBe(1);
+
+    // 5. Cross-event reconcile rejects access to another event's campaign
+    const otherEv = await asAdmin(at).post('/api/v1/admin/events').send({ eventName: 'Other Mail Event', eventDate: '2026-12-01' });
+    const crossReconcile = await asAdmin(at).post(`/api/v1/admin/events/${otherEv.body.data.id}/mail/campaigns/${cid1}/reconcile`);
+    expect(crossReconcile.status).toBe(404);
   });
 });

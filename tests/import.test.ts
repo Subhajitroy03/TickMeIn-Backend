@@ -189,7 +189,8 @@ describe('Excel attendee import', () => {
   });
 
   it('validates file type, content and presence; requires admin', async () => {
-    expect((await upload(at, Buffer.from('a,b\n1,2'), undefined, 'x.csv')).status).toBe(400);
+    expect((await upload(at, Buffer.from('a,b\n1,2'), undefined, 'x.txt')).status).toBe(400);
+    expect((await upload(at, Buffer.from('a,b\n1,2'), undefined, 'x.csv')).status).toBe(422);
     expect((await upload(at, Buffer.from('this is not a zip file at all'))).status).toBe(400);
     expect((await asAdmin(at).post('/api/v1/admin/attendees/import/preview')).body.error.code).toBe('FILE_REQUIRED');
     const noAuth = await api().post('/api/v1/admin/attendees/import/preview');

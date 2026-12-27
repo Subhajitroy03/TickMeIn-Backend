@@ -49,13 +49,14 @@ function findPermission(
 }
 
 describe('role and permission catalog', () => {
-  it('returns the complete 21-entry permission catalog and requires roles:view', async () => {
+  it('returns the complete 25-entry permission catalog and requires roles:view', async () => {
     expect((await api().get('/api/v1/admin/permissions')).status).toBe(401);
     const catalog = await permissionCatalog();
-    expect(catalog).toHaveLength(21);
+    expect(catalog).toHaveLength(25);
     expect(catalog.map(({ section, action }) => `${section}:${action}`).sort()).toEqual([
-      'attendees:create', 'attendees:delete', 'attendees:export', 'attendees:import',
-      'attendees:restore', 'attendees:update', 'attendees:view', 'counters:create', 'counters:manage',
+      'attendees:configure', 'attendees:create', 'attendees:delete', 'attendees:export', 'attendees:generate_ids',
+      'attendees:import', 'attendees:mail', 'attendees:manage_fields', 'attendees:restore', 'attendees:update',
+      'attendees:view', 'counters:create', 'counters:manage',
       'counters:update', 'counters:view', 'events:create', 'events:manage',
       'events:update', 'events:view', 'reports:update', 'reports:view',
       'roles:manage', 'roles:view', 'users:manage', 'users:view',
@@ -311,7 +312,7 @@ describe('permission enforcement and delegation', () => {
     const role = await createRole('Security role');
     const created = await createAdmin('UPPER@Tickmein.Test', role.id);
     expect(created.status).toBe(201);
-    expect(created.body.data.email).toBe('upper@checkmein.test');
+    expect(created.body.data.email).toBe('upper@tickmein.test');
     expect(JSON.stringify(created.body)).not.toContain(bcrypt.hashSync('TestAdmin#123', 4));
     expect(JSON.stringify(created.body)).not.toMatch(/passwordHash|password_hash|\$2[aby]\$/);
   });

@@ -66,15 +66,24 @@ describe('Postman collection', () => {
     const routes = new Set<string>();
     const walk = (stack: any[], prefix: string) => { // eslint-disable-line @typescript-eslint/no-explicit-any
       for (const l of stack) {
-        if (l.route) for (const m of Object.keys(l.route.methods)) routes.add(`${m.toUpperCase()} ${prefix}${l.route.path === '/' ? '' : l.route.path}`);
-        else if (l.name === 'router') {
-          const mount = l.regexp.source.replace('\\/?(?=\\/|$)', '').replace(/^\^/, '').replace(/\\\//g, '/');
+        if (l.route) for (const m of Object.keys(l.route.methods)) {
+          const full = `${prefix}${l.route.path === '/' ? '' : l.route.path}` || '/';
+          routes.add(`${m.toUpperCase()} ${full}`);
+        } else if (l.name === 'router') {
+          const mount = l.regexp.source
+            .replace('\\/?(?=\\/|$)', '')
+            .replace(/^\^/, '')
+            .replace(/\\\//g, '/')
+            .replace(/\(\?:\/\(\[\^\/]\+\?\)\)/g, '/:p');
           walk(l.handle.stack, prefix + (mount === '(?:)' ? '' : mount));
         }
       }
     };
     walk((app as any)._router.stack, ''); // eslint-disable-line @typescript-eslint/no-explicit-any
-    const norm = (p: string) => p.replace(/:[A-Za-z]+/g, ':p').replace(/\{\{[^}]+\}\}/g, ':p').replace(/\/DAY_[12](?=\/|$)/, '/:p');
+    const norm = (p: string) => {
+      const n = p.replace(/:[A-Za-z]+/g, ':p').replace(/\{\{[^}]+\}\}/g, ':p').replace(/\/DAY_[12](?=\/|$)/, '/:p');
+      return n === '' ? '/' : n;
+    };
     const covered = new Set(items.map((i) => `${i.request.method} ${norm('/' + i.request.url.path.join('/'))}`));
     const missing = [...routes].filter((r) => { const [m, p] = r.split(' '); return !covered.has(`${m} ${norm(p)}`); });
     expect(routes.size).toBeGreaterThanOrEqual(35); // sanity: the route walker found the app routes

@@ -9,17 +9,23 @@ import {
 let at: string;
 beforeEach(async () => {
   await resetDb(); pinClock(SCAN_EARLY); await seedEvent('ACTIVE');
-  await makeCounter(1, { assignedOperator: 'Alice' }); await makeCounter(2, { assignedOperator: 'Bob' }); await makeCounter(3, { assignedOperator: 'Idle' });
-  await makeAttendee('A-1', { name: 'Alpha', registrationType: 'VIP' }); await makeAttendee('B-1', { name: 'Beta', registrationType: 'Delegate' }); await makeAttendee('C-1', { name: 'Gamma', registrationType: 'VIP' });
+  await Promise.all([
+    makeCounter(1, { assignedOperator: 'Alice' }),
+    makeCounter(2, { assignedOperator: 'Bob' }),
+    makeCounter(3, { assignedOperator: 'Idle' }),
+    makeAttendee('A-1', { name: 'Alpha', registrationType: 'VIP' }),
+    makeAttendee('B-1', { name: 'Beta', registrationType: 'Delegate' }),
+    makeAttendee('C-1', { name: 'Gamma', registrationType: 'VIP' }),
+  ]);
   at = await adminToken();
   // Earlier timestamp: A twice at counter 1, B once at counter 2, two invalid codes, one scan while inactive
-  const t1 = await loginToken(1), t2 = await loginToken(2);
+  const [t1, t2] = await Promise.all([loginToken(1), loginToken(2)]);
   await scan(t1, 'A-1'); await scan(t1, 'A-1'); await scan(t2, 'B-1');
   await scan(t1, 'BAD-1'); await scan(t2, 'BAD-2');
   await db.update(events).set({ status: 'INACTIVE' }); await scan(t1, 'A-1'); await db.update(events).set({ status: 'ACTIVE' });
   // Later timestamp: A again (counter 1), C once (counter 2)
   moveClock(SCAN_LATER);
-  const d1 = await loginToken(1), d2 = await loginToken(2);
+  const [d1, d2] = await Promise.all([loginToken(1), loginToken(2)]);
   await scan(d1, 'A-1'); await scan(d2, 'C-1');
   at = await adminToken(); // admin JWT is 8h; re-issue under the later clock
 });
@@ -43,15 +49,26 @@ describe('summary / dashboard', () => {
 
   it('scopes reports by event rather than by a day bucket', async () => {
     const firstId = (await db.select().from(events))[0].id;
-    const created = await asAdmin(at).post('/api/v1/admin/events').send({ eventName: 'Second Event', eventDate: '2020-05-01' });
+    const created = await asAdmin(at).post('/api/v1/admin/events').send({ eventName: 'Second Event', eventDate: '2020-05-01', timezone: 'UTC' });
     const secondId = created.body.data.id;
     await asAdmin(at).patch(`/api/v1/admin/events/${secondId}/status`).send({ status: 'ACTIVE' });
-    const t = await loginToken(1);
-    await scan(t, 'A-1');
+    await makeCounter(4, { eventId: secondId, assignedOperator: 'SecondOp' });
+    await makeAttendee('SEC-1', { eventId: secondId });
+    const t = await loginToken(4);
+    await scan(t, 'SEC-1');
 
     expect((await get(`/api/v1/reports/entries?eventId=${firstId}`)).body.data.pagination.total).toBe(5);
     expect((await get(`/api/v1/reports/entries?eventId=${secondId}`)).body.data.pagination.total).toBe(1);
-    expect((await get(`/api/v1/reports/summary?eventId=${firstId}`)).body.data.entries.total).toBe(5);
+    const s1 = (await get(`/api/v1/reports/summary?eventId=${firstId}`)).body.data;
+    expect(s1.entries.total).toBe(5);
+    expect(s1.attendees.totalRegistered).toBe(3);
+    expect(s1.counters.total).toBe(3);
+    expect(s1.counterWise.map((c: { counterId: string }) => c.counterId)).not.toContain('COUNTER_04');
+
+    const counterRows = (await get('/api/v1/admin/counters')).body.data.items;
+    const c1Id = counterRows.find((c: { counterId: string }) => c.counterId === 'COUNTER_01').id;
+    const c1Act = (await get(`/api/v1/admin/counters/${c1Id}/activity`)).body.data;
+    expect(c1Act.entries.items[0].scannedAt).toMatch(/\+05:30$/);
   });
 
   it('counter-wise and operator-wise summaries are accurate (idle counters included with zeros)', async () => {
@@ -123,7 +140,7 @@ describe('entry report filters and attendee history', () => {
     expect(await total('orderId=A-1')).toBe(3); // attendee entry history across both days
     expect(await total('from=2026-11-21&to=2026-11-21')).toBe(2);
     expect(await total('from=2026-11-20&to=2026-11-20')).toBe(3);
-    expect(await total(`eventId=${eventId}&operator=Alice`)).toBe(2);
+    expect(await total(`eventId=${eventId}&operator=Alice`)).toBe(3);
   });
 
   it('paginates and sorts', async () => {

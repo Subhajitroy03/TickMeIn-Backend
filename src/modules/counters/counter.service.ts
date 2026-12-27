@@ -114,9 +114,9 @@ export async function updateCounter(id: string, input: Partial<{
 
 /** Disabling overrides any live session: sessions are revoked in the same transaction. */
 export async function setCounterEnabled(id: string, isEnabled: boolean) {
-  await getCounterOr404(id);
   const row = await db.transaction(async (tx) => {
-    await lockCounter(tx, id);
+    const locked = await lockCounter(tx, id);
+    if (!locked) throw notFound('Counter');
     const [r] = await tx.update(counters).set({ isEnabled }).where(eq(counters.id, id)).returning();
     let revoked = 0;
     if (!isEnabled) revoked = (await endSessions(tx, id, { reason: 'COUNTER_DISABLED' })).length;
@@ -141,7 +141,7 @@ export async function resetCounterPassword(id: string, password: string) {
 
 export async function counterActivity(id: string, q: { type: 'all' | 'sessions' | 'entries' | 'attempts'; page: number; pageSize: number }) {
   const c = await getCounterOr404(id);
-  const tz = (await getEvent()).timezone;
+  const tz = (await getEventById(c.eventId)).timezone;
   const off = offsetOf(q.page, q.pageSize);
   const want = (t: string) => q.type === 'all' || q.type === t;
   const out: Record<string, unknown> = { counter: toCounterDto(c) };

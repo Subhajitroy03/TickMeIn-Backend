@@ -175,12 +175,9 @@ export async function createEventAttendee(
       await getEventById(eventId, tx);
       const fields = await tx.select().from(attendeeFieldDefinitions)
         .where(and(eq(attendeeFieldDefinitions.eventId, eventId), eq(attendeeFieldDefinitions.isActive, true)));
-      const submitted = legacyValues(input);
-      const allowedKeys = allowLegacyFields
-        ? new Set([...fields.map((field) => field.fieldKey), ...legacyFieldKeys])
-        : new Set(fields.map((field) => field.fieldKey));
+      const submitted = allowLegacyFields ? legacyValues(input) : { ...(input.customValues ?? {}) };
       const values = validateAttendeeValues(fields,
-        Object.fromEntries(Object.entries(submitted).filter(([key]) => allowedKeys.has(key))),
+        submitted,
         {},
         allowLegacyFields ? legacyFieldKeys : new Set());
       const generatedIds = input.orderId === undefined ? await generateAndAssignOrderIds(tx, eventId, 1) : [];
@@ -225,21 +222,20 @@ export async function updateEventAttendee(
       if (changedOrderId) await claimOrderId(tx, eventId, input.orderId!);
       const fields = await tx.select().from(attendeeFieldDefinitions)
         .where(and(eq(attendeeFieldDefinitions.eventId, eventId), eq(attendeeFieldDefinitions.isActive, true)));
-      const customInput = legacyValues({
-        orderId: input.orderId ?? current.orderId,
-        name: input.name ?? current.name,
-        company: input.company === undefined ? current.company : input.company,
-        contactNo: input.contactNo === undefined ? current.contactNo : input.contactNo,
-        registrationType: input.registrationType === undefined ? current.registrationType : input.registrationType,
-        email: input.email === undefined ? current.email : input.email,
-        mealPreference: input.mealPreference === undefined ? current.mealPreference as 'VEG' | 'NON_VEG' | null : input.mealPreference,
-        customValues: input.customValues,
-      });
-      const allowedKeys = allowLegacyFields
-        ? new Set([...fields.map((field) => field.fieldKey), ...legacyFieldKeys])
-        : new Set(fields.map((field) => field.fieldKey));
+      const customInput = allowLegacyFields
+        ? legacyValues({
+          orderId: input.orderId ?? current.orderId,
+          name: input.name ?? current.name,
+          company: input.company === undefined ? current.company : input.company,
+          contactNo: input.contactNo === undefined ? current.contactNo : input.contactNo,
+          registrationType: input.registrationType === undefined ? current.registrationType : input.registrationType,
+          email: input.email === undefined ? current.email : input.email,
+          mealPreference: input.mealPreference === undefined ? current.mealPreference as 'VEG' | 'NON_VEG' | null : input.mealPreference,
+          customValues: input.customValues,
+        })
+        : { ...(input.customValues ?? {}) };
       const values = validateAttendeeValues(fields,
-        Object.fromEntries(Object.entries(customInput).filter(([key]) => allowedKeys.has(key))),
+        customInput,
         current.customValues,
         allowLegacyFields ? legacyFieldKeys : new Set());
       const [a] = await tx.update(attendees).set({

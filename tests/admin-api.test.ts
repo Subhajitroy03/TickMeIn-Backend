@@ -266,7 +266,7 @@ describe('platform, security and structural guarantees', () => {
 
   it('has NO attendance-status column or PRESENT/ABSENT logic anywhere', async () => {
     const cols = (await db.execute(sql`select column_name from information_schema.columns where table_schema='public' and table_name='attendees'`)).rows.map((r) => String(r.column_name));
-    expect(cols.sort()).toEqual(['company', 'contact_no', 'created_at', 'email', 'id', 'meal_preference', 'name', 'order_id', 'registration_type', 'updated_at']);
+    expect(cols.sort()).toEqual(['archived_at', 'company', 'contact_no', 'created_at', 'custom_values', 'email', 'event_id', 'id', 'meal_preference', 'name', 'order_id', 'registration_type', 'scan_id', 'updated_at']);
     const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
     for (const f of walk(path.resolve(__dirname, '../src'))) {
       expect(fs.readFileSync(f, 'utf8'), f).not.toMatch(/\bPRESENT\b|\bABSENT\b|attendance_status|attendanceStatus/);

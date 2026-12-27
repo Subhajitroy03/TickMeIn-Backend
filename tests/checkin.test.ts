@@ -317,10 +317,10 @@ describe('event activation concurrency', () => {
     expect(r.headers['cache-control']).toBe('no-store');
     expect(r.body).toMatchObject({
       success: true,
-      message: 'Attendee order IDs retrieved',
+      message: 'Attendee lookup list retrieved',
     });
     expect(r.body.data).toEqual([
-      { orderId: 'EVENT-00001', scanId: fixture.attendee.scanId, name: 'Test Attendee' },
+      { orderId: 'EVENT-00001', scanId: fixture.attendee.scanId, name: 'Attendee EVENT-00001' },
       { orderId: 'EVENT-00002', scanId: (await db.select().from(attendees)).find((a) => a.orderId === 'EVENT-00002')?.scanId, name: 'Second Attendee' },
     ]);
   });
@@ -368,7 +368,7 @@ describe('event activation concurrency', () => {
       success: true,
       message: 'Last accepted entry retrieved',
       data: {
-        attendee: { orderId: 'EVENT-00001', name: 'Test Attendee' },
+        attendee: { orderId: 'EVENT-00001', name: 'Attendee EVENT-00001' },
         entry: { orderId: 'EVENT-00001', counterId: 'COUNTER_01' },
       },
     });
@@ -414,6 +414,16 @@ describe('event activation concurrency', () => {
     const loggedOutReplay = await scan(token, 'EVENT-00001', 'auth-replay-key-1');
     expect(loggedOutReplay.status).toBe(401);
     expect(loggedOutReplay.body.error.code).toBe('COUNTER_INACTIVE');
+
+    // Expired session cannot replay a previously accepted key either.
+    const t2 = await loginToken(1);
+    await db.update(events).set({ status: 'ACTIVE' });
+    const seedForExpiry = await scan(t2, 'EVENT-00001', 'expired-replay-key-1');
+    expect(seedForExpiry.status).toBe(201);
+    moveClock('2026-11-21T02:00:00+05:30'); // > 14h session TTL
+    const expiredReplay = await scan(t2, 'EVENT-00001', 'expired-replay-key-1');
+    expect(expiredReplay.status).toBe(401);
+    expect(expiredReplay.body.error.code).toBe('COUNTER_INACTIVE');
   });
 
   it('simultaneous scan of the same attendee by two counters preserves repeat-scan rule with matching audit rows', async () => {

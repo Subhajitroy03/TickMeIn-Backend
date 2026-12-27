@@ -60,14 +60,17 @@ describe('event attendee API authentication and event scoping', () => {
     const secondEvent = await asAdmin(token).post('/api/v1/admin/events')
       .send({ eventName: 'Second Event', eventDate: '2027-01-02', timezone: 'UTC' });
     const otherEventId = secondEvent.body.data.id as string;
-    await createField({ fieldKey: 'ticket_type', fieldName: 'Ticket type', dataType: 'STRING' });
+    const firstEventField = await createField({ fieldKey: 'ticket_type', fieldName: 'Ticket type', dataType: 'STRING' });
     const sameKeyInOtherEvent = await asAdmin(token).post(`${root}/${otherEventId}/attendee-fields`)
       .send({ fieldKey: 'ticket_type', fieldName: 'Ticket type', dataType: 'STRING' });
     const attendee = await asAdmin(token).post(attendeePath())
       .send({ orderId: 'EVENT-SCOPED-1', name: 'First Event Person', customValues: { ticket_type: 'VIP' } });
 
     expect(sameKeyInOtherEvent.status).toBe(201);
-    expect((await asAdmin(token).get(`${root}/${otherEventId}/attendee-fields`)).body.data).toEqual([]);
+    const otherFields = (await asAdmin(token).get(`${root}/${otherEventId}/attendee-fields`)).body.data as Array<{ id: string; eventId: string }>;
+    expect(otherFields).toHaveLength(1);
+    expect(otherFields[0].eventId).toBe(otherEventId);
+    expect(otherFields[0].id).not.toBe(firstEventField.body.data.id);
     expect((await asAdmin(token).get(`${root}/${otherEventId}/attendees`)).body.data.pagination.total).toBe(0);
     expect((await asAdmin(token).get(`${root}/${otherEventId}/attendees/${attendee.body.data.id}`)).status).toBe(404);
   });
@@ -261,8 +264,8 @@ describe('attendee configuration and field definitions', () => {
     ['EMAIL', 'person@example.com', 'not-an-email'],
     ['DATE', '2000-02-29', '2001-02-29'],
     ['BOOLEAN', false, 'false'],
-    ['SELECT', 'A', 'B'],
-    ['MULTI_SELECT', ['A'], ['B']],
+    ['SELECT', 'A', 'C'],
+    ['MULTI_SELECT', ['A'], ['C']],
   ] as const)('validates %s attendee values', async (dataType, validValue, invalidValue) => {
     const options = dataType === 'SELECT' || dataType === 'MULTI_SELECT' ? ['A', 'B'] : undefined;
     const field = await createField({
@@ -601,7 +604,7 @@ describe('event attendee import preview and confirmation', () => {
   });
 
   it('reports missing, ambiguous, unknown, and invalid mappings or row values', async () => {
-    const missing = await eventUpload(await makeXlsx([['Full name'], ['Only a name']]));
+    const missing = await eventUpload(await makeXlsx([['Notes only'], ['Only a note']]));
     expect(missing.status).toBe(422);
     expect(missing.body.error.code).toBe('MISSING_COLUMNS');
 

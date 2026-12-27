@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, lte, ne, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../../config/database';
 import { attendees, checkinAttempts, counters, entries } from '../../db/schema';
 import { conflict, notFound, unprocessable } from '../../utils/app-error';
@@ -33,7 +33,7 @@ const attemptConds = (q: Filters, r: { from?: Date; to?: Date }): SQL[] => [
   ...(q.eventId ? [eq(checkinAttempts.eventId, q.eventId)] : []),
   ...(q.counterId ? [eq(checkinAttempts.counterIdentifierSnapshot, q.counterId)] : []),
   ...(q.operator ? [eq(checkinAttempts.operatorNameSnapshot, q.operator)] : []),
-  ...(q.orderId ? [eq(checkinAttempts.submittedOrderId, q.orderId)] : []),
+  ...(q.orderId ? [or(eq(checkinAttempts.submittedOrderId, q.orderId), and(isNull(checkinAttempts.submittedOrderId), eq(checkinAttempts.submittedScanId, q.orderId)))!] : []),
   ...(r.from ? [gte(checkinAttempts.attemptedAt, r.from)] : []),
   ...(r.to ? [lte(checkinAttempts.attemptedAt, r.to)] : []),
 ];
@@ -44,8 +44,10 @@ export async function summary(filter: { eventId?: string } = {}) {
   const event = filter.eventId ? await getEventById(filter.eventId) : await getEvent();
   const ec = entryConds({ eventId: filter.eventId }, {});
   const ac = attemptConds({ eventId: filter.eventId }, {});
+  const attendeeWhere = and(isNull(attendees.archivedAt), ...(filter.eventId ? [eq(attendees.eventId, filter.eventId)] : []));
+  const counterWhere = filter.eventId ? eq(counters.eventId, filter.eventId) : undefined;
   const [[reg], [ent], [att], byStatus, [cnt], counterWise, recentEntries, recentInvalid] = await Promise.all([
-    db.select({ n: count() }).from(attendees),
+    db.select({ n: count() }).from(attendees).where(attendeeWhere),
     db.select({
       total: count(),
       uniqueAttendees: sql<number>`count(distinct ${entries.attendeeId})::int`,
@@ -62,7 +64,7 @@ export async function summary(filter: { eventId?: string } = {}) {
       inactive: sql<number>`count(*) filter (where ${counters.liveStatus} = 'INACTIVE')::int`,
       enabled: sql<number>`count(*) filter (where ${counters.isEnabled})::int`,
       disabled: sql<number>`count(*) filter (where not ${counters.isEnabled})::int`,
-    }).from(counters),
+    }).from(counters).where(counterWhere),
     counterReportRows({ eventId: filter.eventId }, {}),
     db.select().from(entries).where(and(...ec)).orderBy(desc(entries.scannedAt)).limit(20),
     db.select().from(checkinAttempts).where(and(eq(checkinAttempts.status, 'INVALID_CODE'), ...ac)).orderBy(desc(checkinAttempts.attemptedAt)).limit(20),
@@ -158,6 +160,9 @@ export async function updateAttemptStatus(id: string, status: 'ACCEPTED' | 'NOT_
   if (status === 'ACCEPTED' && attempt.status !== 'NOT_PERMITTED') {
     throw conflict('Only attempts marked as NOT_PERMITTED can be restored', 'INVALID_STATUS_TRANSITION');
   }
+  if (status === 'NOT_PERMITTED' && attempt.status !== 'ACCEPTED') {
+    throw conflict('Only ACCEPTED attempts can be marked as not permitted', 'INVALID_STATUS_TRANSITION');
+  }
 
   const [updated] = await db.update(checkinAttempts)
     .set({
@@ -216,7 +221,9 @@ export async function counterReportRows(q: Pick<GroupQuery, 'eventId'> & { from?
     c: counters, entries: sql<number>`count(${entries.id})::int`,
     uniqueAttendees: sql<number>`count(distinct ${entries.attendeeId})::int`,
     lastEntryAt: sql<Date | null>`max(${entries.scannedAt})`,
-  }).from(counters).leftJoin(entries, join).groupBy(counters.id).orderBy(asc(counters.counterId));
+  }).from(counters).leftJoin(entries, join)
+    .where(q.eventId ? eq(counters.eventId, q.eventId) : undefined)
+    .groupBy(counters.id).orderBy(asc(counters.counterId));
   const rejected = await db.select({ counterId: checkinAttempts.counterId, n: count() }).from(checkinAttempts)
     .where(and(ne(checkinAttempts.status, 'ACCEPTED'), ...attemptConds({ eventId: q.eventId }, r))).groupBy(checkinAttempts.counterId);
   const rejMap = new Map(rejected.map((x) => [x.counterId, x.n]));

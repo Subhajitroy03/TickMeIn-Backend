@@ -26,6 +26,8 @@ app.use(cors({
 }));
 // Inngest serving endpoint handles step payloads up to 4MB and performs official SDK signature verification.
 app.use('/api/inngest', express.json({ limit: '4mb' }), inngestServeHandler);
+// Bulk mail routes permit up to 200KB HTML + 100KB text + 5,000 selected UUIDs (~500KB total).
+app.use('/api/v1/admin/events/:eventId/mail', express.json({ limit: '1mb' }));
 app.use(express.json({ limit: '100kb' }));
 
 app.get('/', (_req, res) => res.json({

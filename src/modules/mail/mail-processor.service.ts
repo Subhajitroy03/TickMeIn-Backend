@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, count, eq, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../../config/database';
 import { env } from '../../config/env';
 import {
@@ -12,7 +12,7 @@ import { logger } from '../../utils/logger';
 import { recordEventAudit, type AdminActor } from '../attendees/event-audit.service';
 import { codeAttachmentFilename, generateCodePngBuffer, INLINE_CODE_CID } from './mail-code.service';
 import {
-  finalizeDailyQuotaSlotInTx, getDailyQuotaStatus, markStaleRecipientReservationsUnknown,
+  finalizeDailyQuotaSlotInTx, getDailyQuotaStatus, markStaleRecipientReservationsUnknownInTx,
   reconcileExpiredQuotaReservations, releaseStaleRecipientReservations, reserveDailyQuotaSlot,
   reserveGlobalRateLimitSlot,
 } from './mail-quota.service';
@@ -280,7 +280,11 @@ export async function recoverStaleProcessingRecipients(
 
         for (const row of updated) {
           const [res] = await tx.select({ id: emailQuotaReservations.id }).from(emailQuotaReservations)
-            .where(eq(emailQuotaReservations.recipientId, row.id))
+            .where(and(
+              eq(emailQuotaReservations.recipientId, row.id),
+              inArray(emailQuotaReservations.status, ['RESERVED', 'UNKNOWN']),
+            ))
+            .orderBy(desc(emailQuotaReservations.createdAt))
             .limit(1);
           if (res) {
             await finalizeDailyQuotaSlotInTx(tx, res.id, 'SENT', now);
@@ -329,7 +333,11 @@ export async function recoverStaleProcessingRecipients(
 
         for (const row of updated) {
           const [res] = await tx.select({ id: emailQuotaReservations.id }).from(emailQuotaReservations)
-            .where(eq(emailQuotaReservations.recipientId, row.id))
+            .where(and(
+              eq(emailQuotaReservations.recipientId, row.id),
+              inArray(emailQuotaReservations.status, ['RESERVED', 'UNKNOWN']),
+            ))
+            .orderBy(desc(emailQuotaReservations.createdAt))
             .limit(1);
 
           await tx.insert(emailSendAttempts).values({
@@ -351,8 +359,8 @@ export async function recoverStaleProcessingRecipients(
             finishedAt: now,
           });
         }
+        await markStaleRecipientReservationsUnknownInTx(tx, postIds, now);
       });
-      await markStaleRecipientReservationsUnknown(postIds, now);
     }
   }
 
@@ -1205,7 +1213,13 @@ export interface ReconcileSummary {
  * Recovers stale leases, orphaned reservations, expired campaign locks, and detects stalled SENDING campaigns.
  * Never auto-resumes PAUSED_DAILY_LIMIT campaigns.
  */
-export async function reconcileMailSystem(options: { campaignId?: string; now?: Date } = {}): Promise<ReconcileSummary> {
+export async function reconcileMailSystem(options: { eventId?: string; campaignId?: string; now?: Date } = {}): Promise<ReconcileSummary> {
+  if (options.eventId && options.campaignId) {
+    const [camp] = await db.select({ id: emailCampaigns.id }).from(emailCampaigns)
+      .where(and(eq(emailCampaigns.id, options.campaignId), eq(emailCampaigns.eventId, options.eventId)))
+      .limit(1);
+    if (!camp) throw notFound('Email campaign');
+  }
   const now = options.now ?? clock.now();
   const leaseRecovery = await recoverStaleProcessingRecipients(options.campaignId, now);
   const reconciledReservations = await reconcileExpiredQuotaReservations(now);

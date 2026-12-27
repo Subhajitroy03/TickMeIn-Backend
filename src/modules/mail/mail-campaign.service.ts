@@ -1342,6 +1342,7 @@ export async function retryFailedRecipients(
   const now = clock.now();
   if (options.autoStart) {
     assertSmtpConfigured();
+    await reconcileExpiredQuotaReservations(now);
   }
 
   const { result, outboxId } = await db.transaction(async (tx) => {
@@ -1374,6 +1375,9 @@ export async function retryFailedRecipients(
       failureType: null,
       retryable: false,
       lastError: null,
+      resolvedAt: null,
+      resolvedBy: null,
+      resolutionNote: null,
       lockedAt: null,
       lockedBy: null,
       leaseExpiresAt: null,
@@ -1397,7 +1401,7 @@ export async function retryFailedRecipients(
     let outboxIdLocal: string | null = null;
 
     if (options.autoStart && nextStatus !== 'SENDING') {
-      const quota = await getDailyQuotaStatus(getSenderScope(), campaign.dailyLimit, campaign.timezone, now);
+      const quota = await getDailyQuotaStatus(getSenderScope(), campaign.dailyLimit, campaign.timezone, now, tx);
       if (quota.remainingToday <= 0) {
         throw conflict('Daily email quota reached. Retried recipients are queued; resume after daily reset.', 'DAILY_QUOTA_EXHAUSTED');
       }
@@ -1425,6 +1429,9 @@ export async function retryFailedRecipients(
     const [row] = await tx.update(emailCampaigns).set({
       status: nextStatus,
       dispatchGeneration: nextGeneration,
+      startedAt: nextStatus === 'SENDING' ? (campaign.startedAt ?? now) : campaign.startedAt,
+      pausedAt: nextStatus === 'SENDING' ? null : campaign.pausedAt,
+      pauseReason: nextStatus === 'SENDING' ? null : campaign.pauseReason,
       completedAt: null,
       failedAt: null,
       totalAccepted: byStatus.SENT ?? 0,
@@ -1503,6 +1510,10 @@ export async function resolveUnknownRecipient(
   actor: AdminActor,
 ) {
   const now = clock.now();
+  if (input.resolution === 'REQUEUE' && input.autoStart) {
+    assertSmtpConfigured();
+    await reconcileExpiredQuotaReservations(now);
+  }
 
   const { recipient: updatedRecipient, campaign: updatedCampaign, outboxId } = await db.transaction(async (tx) => {
     const [campaign] = await tx.select().from(emailCampaigns)
@@ -1582,6 +1593,9 @@ export async function resolveUnknownRecipient(
       .where(eq(emailCampaignRecipients.id, recipientId))
       .returning();
 
+    // Update quota reservation before evaluating remaining capacity for autoStart.
+    await resolveUnknownQuotaReservationInTx(tx, recipientId, quotaResolution, now);
+
     const counts = await tx.select({
       status: emailCampaignRecipients.status,
       n: count(),
@@ -1589,13 +1603,33 @@ export async function resolveUnknownRecipient(
       .groupBy(emailCampaignRecipients.status);
     const byStatus = Object.fromEntries(counts.map((c) => [c.status, c.n])) as Partial<Record<EmailRecipientStatus, number>>;
 
+    const totalAccepted = byStatus.SENT ?? 0;
+    const totalFailed = byStatus.FAILED ?? 0;
+    const totalSkipped = byStatus.SKIPPED ?? 0;
+    const totalUnknown = byStatus.UNKNOWN ?? 0;
+    const totalPending = (byStatus.PENDING ?? 0) + (byStatus.PROCESSING ?? 0);
+
     let nextCampaignStatus = campaign.status;
     let nextGeneration = campaign.dispatchGeneration;
+    let completedAt = nextRecipientStatus === 'PENDING' ? null : campaign.completedAt;
+    let failedAt = nextRecipientStatus === 'PENDING' ? null : campaign.failedAt;
+    let pausedAt = campaign.pausedAt;
+    let pauseReason = campaign.pauseReason;
+    let startedAt = campaign.startedAt;
     let outboxIdLocal: string | null = null;
 
     if (nextRecipientStatus === 'PENDING') {
       if (input.resolution === 'REQUEUE' && input.autoStart && campaign.status !== 'CANCELLED') {
+        if (campaign.status !== 'SENDING') {
+          const quota = await getDailyQuotaStatus(getSenderScope(), campaign.dailyLimit, campaign.timezone, now, tx);
+          if (quota.remainingToday <= 0) {
+            throw conflict('Daily email quota reached. Recipient was not requeued; resume after daily reset.', 'DAILY_QUOTA_EXHAUSTED');
+          }
+        }
         nextCampaignStatus = 'SENDING';
+        startedAt = campaign.startedAt ?? now;
+        pausedAt = null;
+        pauseReason = null;
       } else if (campaign.status === 'COMPLETED' || campaign.status === 'FAILED') {
         nextCampaignStatus = 'READY';
       }
@@ -1616,21 +1650,32 @@ export async function resolveUnknownRecipient(
         });
         outboxIdLocal = outbox.id;
       }
+    } else if (campaign.status === 'SENDING' && totalPending === 0 && totalUnknown === 0) {
+      if (totalAccepted === 0 && totalFailed > 0) {
+        nextCampaignStatus = 'FAILED';
+        failedAt = now;
+      } else {
+        nextCampaignStatus = 'COMPLETED';
+        completedAt = now;
+      }
+      pausedAt = null;
+      pauseReason = null;
     }
 
     const [savedCampaign] = await tx.update(emailCampaigns).set({
       status: nextCampaignStatus,
       dispatchGeneration: nextGeneration,
-      completedAt: nextRecipientStatus === 'PENDING' ? null : campaign.completedAt,
-      failedAt: nextRecipientStatus === 'PENDING' ? null : campaign.failedAt,
-      totalAccepted: byStatus.SENT ?? 0,
-      totalFailed: byStatus.FAILED ?? 0,
-      totalSkipped: byStatus.SKIPPED ?? 0,
-      totalUnknown: byStatus.UNKNOWN ?? 0,
-      totalPending: (byStatus.PENDING ?? 0) + (byStatus.PROCESSING ?? 0),
+      startedAt,
+      pausedAt,
+      pauseReason,
+      completedAt,
+      failedAt,
+      totalAccepted,
+      totalFailed,
+      totalSkipped,
+      totalUnknown,
+      totalPending,
     }).where(eq(emailCampaigns.id, campaignId)).returning();
-
-    await resolveUnknownQuotaReservationInTx(tx, recipientId, quotaResolution, now);
 
     await recordEventAudit(tx, eventId, actor, 'mail_recipient.unknown_resolved', 'mail_campaign_recipient', recipientId,
       { status: recipient.status },

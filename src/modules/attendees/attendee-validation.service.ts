@@ -38,8 +38,10 @@ export function validateAttendeeValues(
   }
 
   const values = { ...existing };
+  const handledFieldKeys = new Set<string>();
   for (const field of fields) {
     if (!field.isActive) continue;
+    handledFieldKeys.add(field.fieldKey);
     if (Object.prototype.hasOwnProperty.call(submitted, field.fieldKey)) {
       values[field.fieldKey] = submitted[field.fieldKey];
     } else if (values[field.fieldKey] === undefined && field.defaultValue !== null) {
@@ -50,6 +52,11 @@ export function validateAttendeeValues(
       errors.push(`${field.fieldName} is required`);
     } else if (!isFieldValueValid(field.dataType, value, field.options)) {
       errors.push(`${field.fieldName} has an invalid ${field.dataType.toLowerCase()} value`);
+    }
+  }
+  for (const key of allowedLegacyKeys) {
+    if (!handledFieldKeys.has(key) && Object.prototype.hasOwnProperty.call(submitted, key)) {
+      values[key] = submitted[key];
     }
   }
 

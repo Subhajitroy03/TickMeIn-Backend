@@ -43,10 +43,12 @@ describe('event-scoped attendee export', () => {
     const activeWorkbook = new ExcelJS.Workbook();
     await activeWorkbook.xlsx.load(activeResponse.body as ExcelJS.Buffer);
     const activeSheet = activeWorkbook.worksheets[0];
-    expect(activeSheet.getCell(1, 5).value).toBe('Diet');
-    expect(activeSheet.columnCount).toBe(5);
+    expect(activeSheet.getCell(1, 3).value).toBe('Scan ID');
+    expect(activeSheet.getCell(1, 5).value).toBe('Archived At');
+    expect(activeSheet.getCell(1, 6).value).toBe('Diet');
+    expect(activeSheet.columnCount).toBe(6);
     expect(activeSheet.rowCount).toBe(2);
-    expect(activeSheet.getCell(2, 5).value).toBe('VEG');
+    expect(activeSheet.getCell(2, 6).value).toBe('VEG');
 
     const archivedAttendees = await downloadXlsx(
       `/api/v1/admin/events/${eventId}/attendees/export?includeArchivedAttendees=true`,
@@ -54,7 +56,7 @@ describe('event-scoped attendee export', () => {
     const attendeesWorkbook = new ExcelJS.Workbook();
     await attendeesWorkbook.xlsx.load(archivedAttendees.body as ExcelJS.Buffer);
     expect(attendeesWorkbook.worksheets[0].rowCount).toBe(3);
-    expect(attendeesWorkbook.worksheets[0].columnCount).toBe(5);
+    expect(attendeesWorkbook.worksheets[0].columnCount).toBe(6);
 
     const archivedFields = await downloadXlsx(
       `/api/v1/admin/events/${eventId}/attendees/export?includeArchivedFields=true`,
@@ -62,8 +64,8 @@ describe('event-scoped attendee export', () => {
     const fieldsWorkbook = new ExcelJS.Workbook();
     await fieldsWorkbook.xlsx.load(archivedFields.body as ExcelJS.Buffer);
     expect(fieldsWorkbook.worksheets[0].rowCount).toBe(2);
-    expect(fieldsWorkbook.worksheets[0].getCell(1, 6).value).toBe('Old note');
-    expect(fieldsWorkbook.worksheets[0].getCell(2, 6).value).toBe('keep this');
+    expect(fieldsWorkbook.worksheets[0].getCell(1, 7).value).toBe('Old note');
+    expect(fieldsWorkbook.worksheets[0].getCell(2, 7).value).toBe('keep this');
 
     const allResponse = await downloadXlsx(
       `/api/v1/admin/events/${eventId}/attendees/export?includeArchivedAttendees=true&includeArchivedFields=true`,
@@ -71,9 +73,9 @@ describe('event-scoped attendee export', () => {
     const allWorkbook = new ExcelJS.Workbook();
     await allWorkbook.xlsx.load(allResponse.body as ExcelJS.Buffer);
     const allSheet = allWorkbook.worksheets[0];
-    expect(allSheet.getCell(1, 6).value).toBe('Old note');
+    expect(allSheet.getCell(1, 7).value).toBe('Old note');
     expect(allSheet.rowCount).toBe(3);
-    expect(allSheet.getCell(3, 6).value).toBe('archived value');
+    expect(allSheet.getCell(3, 7).value).toBe('archived value');
 
     const auditRows = await db.select().from(eventAuditLogs)
       .where(eq(eventAuditLogs.action, 'attendee_export.downloaded'));

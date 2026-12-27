@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { db, type DbOrTx } from '../../config/database';
 import { env } from '../../config/env';
 import {
@@ -40,16 +40,17 @@ export async function getDailyQuotaStatus(
   dailyLimit = env.MAIL_DAILY_LIMIT,
   tz = env.MAIL_TIMEZONE,
   now = clock.now(),
+  dbOrTx: DbOrTx = db,
 ): Promise<DailyQuotaStatus> {
   const quotaDate = currentQuotaDate(tz, now);
-  const [row] = await db.select().from(emailDailyQuotas)
+  const [row] = await dbOrTx.select().from(emailDailyQuotas)
     .where(and(eq(emailDailyQuotas.senderScope, senderScope), eq(emailDailyQuotas.quotaDate, quotaDate)))
     .limit(1);
 
   let campaignAcceptedToday = 0;
   let testAcceptedToday = 0;
   if (row) {
-    const byKind = await db.select({
+    const byKind = await dbOrTx.select({
       kind: emailQuotaReservations.kind,
       cnt: sql<number>`count(*)::int`,
     }).from(emailQuotaReservations).where(and(
@@ -258,6 +259,7 @@ export async function reserveDailyQuotaSlot(input: ReserveQuotaInput): Promise<D
 
 /**
  * Reconciles a quota reservation idempotently inside an existing transaction.
+ * Locks daily quota BEFORE reservation to preserve canonical lock order (prevents AB-BA deadlocks).
  */
 export async function finalizeDailyQuotaSlotInTx(
   tx: DbOrTx,
@@ -265,6 +267,16 @@ export async function finalizeDailyQuotaSlotInTx(
   outcome: 'SENT' | 'RELEASE' | 'UNKNOWN',
   now = clock.now(),
 ): Promise<void> {
+  const [ref] = await tx.select({ quotaId: emailQuotaReservations.quotaId })
+    .from(emailQuotaReservations)
+    .where(eq(emailQuotaReservations.id, reservationId))
+    .limit(1);
+  if (!ref) return;
+
+  await tx.select({ id: emailDailyQuotas.id }).from(emailDailyQuotas)
+    .where(eq(emailDailyQuotas.id, ref.quotaId))
+    .for('update');
+
   const [res] = await tx.select().from(emailQuotaReservations)
     .where(eq(emailQuotaReservations.id, reservationId))
     .for('update');
@@ -272,9 +284,6 @@ export async function finalizeDailyQuotaSlotInTx(
 
   // Allow late confirmation from an in-flight worker that succeeded after lease expiry moved UNKNOWN.
   if (res.status === 'UNKNOWN' && outcome === 'SENT') {
-    await tx.select({ id: emailDailyQuotas.id }).from(emailDailyQuotas)
-      .where(eq(emailDailyQuotas.id, res.quotaId))
-      .for('update');
     await tx.update(emailQuotaReservations).set({
       status: 'ACCEPTED',
       updatedAt: now,
@@ -288,10 +297,6 @@ export async function finalizeDailyQuotaSlotInTx(
   }
 
   if (res.status !== 'RESERVED') return;
-
-  await tx.select({ id: emailDailyQuotas.id }).from(emailDailyQuotas)
-    .where(eq(emailDailyQuotas.id, res.quotaId))
-    .for('update');
 
   const nextStatus = outcome === 'SENT' ? 'ACCEPTED' : outcome === 'UNKNOWN' ? 'UNKNOWN' : 'RELEASED';
   await tx.update(emailQuotaReservations).set({
@@ -332,6 +337,56 @@ export async function finalizeDailyQuotaSlot(
   });
 }
 
+async function transitionStaleReservedInTx(
+  tx: DbOrTx,
+  recipientIds: string[],
+  targetStatus: 'RELEASED' | 'UNKNOWN',
+  now: Date,
+): Promise<number> {
+  if (!recipientIds.length) return 0;
+  const quotaRefs = await tx.selectDistinct({ quotaId: emailQuotaReservations.quotaId })
+    .from(emailQuotaReservations)
+    .where(and(
+      inArray(emailQuotaReservations.recipientId, recipientIds),
+      eq(emailQuotaReservations.status, 'RESERVED'),
+    ));
+  if (!quotaRefs.length) return 0;
+
+  // Canonical lock order: daily quotas (sorted) -> quota reservations (sorted).
+  const orderedQuotaIds = quotaRefs.map((r) => r.quotaId).sort();
+  await tx.select({ id: emailDailyQuotas.id }).from(emailDailyQuotas)
+    .where(inArray(emailDailyQuotas.id, orderedQuotaIds))
+    .orderBy(asc(emailDailyQuotas.id))
+    .for('update');
+
+  const stale = await tx.select().from(emailQuotaReservations)
+    .where(and(
+      inArray(emailQuotaReservations.recipientId, recipientIds),
+      eq(emailQuotaReservations.status, 'RESERVED'),
+    ))
+    .orderBy(asc(emailQuotaReservations.id))
+    .for('update');
+  if (!stale.length) return 0;
+
+  await tx.update(emailQuotaReservations).set({
+    status: targetStatus,
+    updatedAt: now,
+  }).where(inArray(emailQuotaReservations.id, stale.map((s) => s.id)));
+
+  const countsByQuota = new Map<string, number>();
+  for (const s of stale) {
+    countsByQuota.set(s.quotaId, (countsByQuota.get(s.quotaId) ?? 0) + 1);
+  }
+  for (const [quotaId, n] of countsByQuota) {
+    await tx.update(emailDailyQuotas).set({
+      reservedCount: sql`GREATEST(0, ${emailDailyQuotas.reservedCount} - ${n})`,
+      ...(targetStatus === 'UNKNOWN' ? { unknownCount: sql`${emailDailyQuotas.unknownCount} + ${n}` } : {}),
+      updatedAt: now,
+    }).where(eq(emailDailyQuotas.id, quotaId));
+  }
+  return stale.length;
+}
+
 /**
  * Releases any lingering RESERVED quota slots inside an existing transaction.
  */
@@ -340,31 +395,7 @@ export async function releaseStaleRecipientReservationsInTx(
   recipientIds: string[],
   now = clock.now(),
 ): Promise<number> {
-  if (!recipientIds.length) return 0;
-  const stale = await tx.select().from(emailQuotaReservations)
-    .where(and(
-      inArray(emailQuotaReservations.recipientId, recipientIds),
-      eq(emailQuotaReservations.status, 'RESERVED'),
-    ))
-    .for('update');
-  if (!stale.length) return 0;
-
-  await tx.update(emailQuotaReservations).set({
-    status: 'RELEASED',
-    updatedAt: now,
-  }).where(inArray(emailQuotaReservations.id, stale.map((s) => s.id)));
-
-  const decrementsByQuota = new Map<string, number>();
-  for (const s of stale) {
-    decrementsByQuota.set(s.quotaId, (decrementsByQuota.get(s.quotaId) ?? 0) + 1);
-  }
-  for (const [quotaId, countToRelease] of decrementsByQuota) {
-    await tx.update(emailDailyQuotas).set({
-      reservedCount: sql`GREATEST(0, ${emailDailyQuotas.reservedCount} - ${countToRelease})`,
-      updatedAt: now,
-    }).where(eq(emailDailyQuotas.id, quotaId));
-  }
-  return stale.length;
+  return transitionStaleReservedInTx(tx, recipientIds, 'RELEASED', now);
 }
 
 /**
@@ -386,32 +417,7 @@ export async function markStaleRecipientReservationsUnknownInTx(
   recipientIds: string[],
   now = clock.now(),
 ): Promise<number> {
-  if (!recipientIds.length) return 0;
-  const stale = await tx.select().from(emailQuotaReservations)
-    .where(and(
-      inArray(emailQuotaReservations.recipientId, recipientIds),
-      eq(emailQuotaReservations.status, 'RESERVED'),
-    ))
-    .for('update');
-  if (!stale.length) return 0;
-
-  await tx.update(emailQuotaReservations).set({
-    status: 'UNKNOWN',
-    updatedAt: now,
-  }).where(inArray(emailQuotaReservations.id, stale.map((s) => s.id)));
-
-  const countsByQuota = new Map<string, number>();
-  for (const s of stale) {
-    countsByQuota.set(s.quotaId, (countsByQuota.get(s.quotaId) ?? 0) + 1);
-  }
-  for (const [quotaId, countToMove] of countsByQuota) {
-    await tx.update(emailDailyQuotas).set({
-      reservedCount: sql`GREATEST(0, ${emailDailyQuotas.reservedCount} - ${countToMove})`,
-      unknownCount: sql`${emailDailyQuotas.unknownCount} + ${countToMove}`,
-      updatedAt: now,
-    }).where(eq(emailDailyQuotas.id, quotaId));
-  }
-  return stale.length;
+  return transitionStaleReservedInTx(tx, recipientIds, 'UNKNOWN', now);
 }
 
 /**
@@ -427,6 +433,7 @@ export async function markStaleRecipientReservationsUnknown(
 
 /**
  * Reconciles an UNKNOWN quota reservation inside an existing transaction.
+ * Locks daily quota BEFORE reservation to preserve canonical lock order.
  */
 export async function resolveUnknownQuotaReservationInTx(
   tx: DbOrTx,
@@ -435,17 +442,27 @@ export async function resolveUnknownQuotaReservationInTx(
   now = clock.now(),
 ): Promise<void> {
   if (resolution === 'KEEP_UNKNOWN') return;
-  const [res] = await tx.select().from(emailQuotaReservations)
+  const [ref] = await tx.select({ id: emailQuotaReservations.id, quotaId: emailQuotaReservations.quotaId })
+    .from(emailQuotaReservations)
     .where(and(
       eq(emailQuotaReservations.recipientId, recipientId),
       eq(emailQuotaReservations.status, 'UNKNOWN'),
     ))
-    .for('update');
-  if (!res) return;
+    .orderBy(desc(emailQuotaReservations.createdAt))
+    .limit(1);
+  if (!ref) return;
 
   await tx.select({ id: emailDailyQuotas.id }).from(emailDailyQuotas)
-    .where(eq(emailDailyQuotas.id, res.quotaId))
+    .where(eq(emailDailyQuotas.id, ref.quotaId))
     .for('update');
+
+  const [res] = await tx.select().from(emailQuotaReservations)
+    .where(and(
+      eq(emailQuotaReservations.id, ref.id),
+      eq(emailQuotaReservations.status, 'UNKNOWN'),
+    ))
+    .for('update');
+  if (!res) return;
 
   if (resolution === 'MARK_SENT') {
     await tx.update(emailQuotaReservations).set({ status: 'ACCEPTED', updatedAt: now }).where(eq(emailQuotaReservations.id, res.id));

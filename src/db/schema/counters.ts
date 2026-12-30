@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, boolean, timestamp } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, boolean, timestamp, index } from 'drizzle-orm/pg-core';
 import { liveStatusEnum } from './enums';
 import { events } from './events';
 
@@ -17,6 +17,8 @@ export const counters = pgTable('counters', {
   allowMultipleSessions: boolean('allow_multiple_sessions').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
-});
+}, (t) => [
+  index('counters_event_idx').on(t.eventId),
+]);
 
 export type Counter = typeof counters.$inferSelect;

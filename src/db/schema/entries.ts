@@ -28,6 +28,7 @@ export const entries = pgTable(
     uniqueIndex('entries_counter_idempotency_uq').on(t.counterId, t.idempotencyKey),
     index('entries_attendee_scanned_idx').on(t.attendeeId, t.scannedAt),
     index('entries_counter_scanned_idx').on(t.counterId, t.scannedAt),
+    index('entries_event_scanned_idx').on(t.eventId, t.scannedAt),
     index('entries_scanned_at_idx').on(t.scannedAt),
     index('entries_operator_idx').on(t.operatorNameSnapshot),
   ],

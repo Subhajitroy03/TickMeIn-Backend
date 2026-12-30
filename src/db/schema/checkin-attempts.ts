@@ -41,6 +41,8 @@ export const checkinAttempts = pgTable(
     // NULLs are distinct, so unauthenticated rows (counter_id NULL) never collide.
     uniqueIndex('attempts_counter_idempotency_uq').on(t.counterId, t.idempotencyKey),
     index('attempts_attempted_at_idx').on(t.attemptedAt),
+    index('attempts_event_attempted_idx').on(t.eventId, t.attemptedAt),
+    index('attempts_event_status_attempted_idx').on(t.eventId, t.status, t.attemptedAt),
     index('attempts_status_idx').on(t.status),
     index('attempts_order_idx').on(t.submittedOrderId),
     index('attempts_scan_idx').on(t.submittedScanId),

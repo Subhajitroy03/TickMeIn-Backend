@@ -127,6 +127,13 @@
       "when": 1797000000006,
       "tag": "0017_remove_counter_device_ids",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797000000007,
+      "tag": "0018_report_event_indexes",
+      "breakpoints": true
     }
   ]
 }

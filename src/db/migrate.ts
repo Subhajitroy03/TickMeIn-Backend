@@ -29,4 +29,10 @@ async function main() {
   console.log('Migrations applied.');
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => {
+  const raw = e instanceof Error ? e.message : String(e);
+  const safeMsg = raw.replace(/\b(postgres(?:ql)?:\/\/)([^/\s:@?#]+)(?::([^/\s@?#]*))?@/gi, '$1[REDACTED]@');
+  const code = e && typeof e === 'object' && 'code' in e ? (e as { code?: unknown }).code : undefined;
+  console.error('Migration failed:', { message: safeMsg, ...(code !== undefined ? { code } : {}) });
+  process.exit(1);
+});

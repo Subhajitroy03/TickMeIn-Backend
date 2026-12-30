@@ -1,12 +1,12 @@
 import { and, asc, count, desc, eq, gte, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../../config/database';
-import { attendees, checkinAttempts, counters, entries } from '../../db/schema';
+import { attendees, checkinAttempts, counters, entries, type AttemptStatus } from '../../db/schema';
 import { conflict, notFound, unprocessable } from '../../utils/app-error';
+import { clock } from '../../utils/clock';
 import { offsetOf, pageResult } from '../../utils/pagination';
 import { formatInTimeZone, parseRangeBoundary } from '../../utils/time';
 import { attemptDto, entryDto } from '../audit/audit.dto';
 import { getEvent, getEventById, toEventDto } from '../events/event.service';
-import { sweepExpiredSessions } from '../sessions/session.service';
 import type { AttemptsQuery, ConsolidatedQuery, EntriesQuery, Filters, GroupQuery } from './report.schemas';
 import type { Column } from './export';
 
@@ -39,47 +39,262 @@ const attemptConds = (q: Filters, r: { from?: Date; to?: Date }): SQL[] => [
 ];
 
 // ---------------------------------------------------------------- summary / dashboard
+interface SummaryCounterWiseRow extends Record<string, unknown> {
+  id: string;
+  counter_id: string;
+  operator: string;
+  is_enabled: boolean;
+  live_status: 'ACTIVE' | 'INACTIVE';
+  entries: number;
+  unique_attendees: number;
+  rejected_attempts: number;
+  last_entry_at: string | null;
+}
+
+interface SummaryRecentEntryRow {
+  id: string;
+  attendee_id: string;
+  event_id: string;
+  order_id_snapshot: string;
+  attendee_name_snapshot: string;
+  counter_identifier_snapshot: string;
+  operator_name_snapshot: string;
+  scanned_at: string;
+}
+
+interface SummaryRecentInvalidRow {
+  id: string;
+  status: AttemptStatus;
+  rejection_reason: string | null;
+  submitted_order_id: string | null;
+  submitted_scan_id: string | null;
+  attendee_id: string | null;
+  event_id: string | null;
+  event_status_at_attempt: string | null;
+  counter_identifier_snapshot: string | null;
+  operator_name_snapshot: string | null;
+  entry_id: string | null;
+  attempted_at: string;
+}
+
+interface SummaryAggregateRow extends Record<string, unknown> {
+  total_registered: number;
+  entries_total: number;
+  entries_unique: number;
+  attempts_total: number;
+  attempts_accepted: number;
+  attempts_rejected: number;
+  attempts_by_status: Record<string, number> | null;
+  counters_total: number;
+  counters_active: number;
+  counters_inactive: number;
+  counters_enabled: number;
+  counters_disabled: number;
+  counter_wise: SummaryCounterWiseRow[] | null;
+  recent_entries: SummaryRecentEntryRow[] | null;
+  recent_invalid: SummaryRecentInvalidRow[] | null;
+}
+
+/**
+ * Computes the admin dashboard summary in a single read-only SQL statement (1 pool connection,
+ * zero write sweeps). Counter liveStatus is evaluated directly against non-expired ACTIVE rows
+ * in `counter_sessions` so expiry is reflected immediately without running UPDATE locks on GET.
+ */
 export async function summary(filter: { eventId?: string } = {}) {
-  await sweepExpiredSessions();
   const event = filter.eventId ? await getEventById(filter.eventId) : await getEvent();
-  const ec = entryConds({ eventId: filter.eventId }, {});
-  const ac = attemptConds({ eventId: filter.eventId }, {});
-  const attendeeWhere = and(isNull(attendees.archivedAt), ...(filter.eventId ? [eq(attendees.eventId, filter.eventId)] : []));
-  const counterWhere = filter.eventId ? eq(counters.eventId, filter.eventId) : undefined;
-  const [[reg], [ent], [att], byStatus, [cnt], counterWise, recentEntries, recentInvalid] = await Promise.all([
-    db.select({ n: count() }).from(attendees).where(attendeeWhere),
-    db.select({
-      total: count(),
-      uniqueAttendees: sql<number>`count(distinct ${entries.attendeeId})::int`,
-    }).from(entries).where(and(...ec)),
-    db.select({
-      total: count(),
-      accepted: sql<number>`count(*) filter (where ${checkinAttempts.status} = 'ACCEPTED')::int`,
-      rejected: sql<number>`count(*) filter (where ${checkinAttempts.status} <> 'ACCEPTED')::int`,
-    }).from(checkinAttempts).where(and(...ac)),
-    db.select({ status: checkinAttempts.status, n: count() }).from(checkinAttempts).where(and(...ac)).groupBy(checkinAttempts.status),
-    db.select({
-      total: count(),
-      active: sql<number>`count(*) filter (where ${counters.liveStatus} = 'ACTIVE')::int`,
-      inactive: sql<number>`count(*) filter (where ${counters.liveStatus} = 'INACTIVE')::int`,
-      enabled: sql<number>`count(*) filter (where ${counters.isEnabled})::int`,
-      disabled: sql<number>`count(*) filter (where not ${counters.isEnabled})::int`,
-    }).from(counters).where(counterWhere),
-    counterReportRows({ eventId: filter.eventId }, {}),
-    db.select().from(entries).where(and(...ec)).orderBy(desc(entries.scannedAt)).limit(20),
-    db.select().from(checkinAttempts).where(and(eq(checkinAttempts.status, 'INVALID_CODE'), ...ac)).orderBy(desc(checkinAttempts.attemptedAt)).limit(20),
-  ]);
+  const eventIdParam = filter.eventId ?? null;
+  const nowIso = clock.now().toISOString();
+
+  const res = await db.execute<SummaryAggregateRow>(sql`
+    WITH
+      reg AS (
+        SELECT count(*)::int AS n
+        FROM attendees a
+        WHERE a.archived_at IS NULL
+          AND (${eventIdParam}::uuid IS NULL OR a.event_id = ${eventIdParam}::uuid)
+      ),
+      ent AS (
+        SELECT count(*)::int AS total,
+               count(distinct e.attendee_id)::int AS unique_attendees
+        FROM entries e
+        WHERE (${eventIdParam}::uuid IS NULL OR e.event_id = ${eventIdParam}::uuid)
+      ),
+      att AS (
+        SELECT count(*)::int AS total,
+               count(*) filter (where ca.status = 'ACCEPTED')::int AS accepted,
+               count(*) filter (where ca.status <> 'ACCEPTED')::int AS rejected
+        FROM checkin_attempts ca
+        WHERE (${eventIdParam}::uuid IS NULL OR ca.event_id = ${eventIdParam}::uuid)
+      ),
+      by_status AS (
+        SELECT coalesce(json_object_agg(status, n), '{}'::json) AS obj
+        FROM (
+          SELECT ca.status, count(*)::int AS n
+          FROM checkin_attempts ca
+          WHERE (${eventIdParam}::uuid IS NULL OR ca.event_id = ${eventIdParam}::uuid)
+          GROUP BY ca.status
+        ) s
+      ),
+      counter_live AS (
+        SELECT c.id,
+               c.counter_id,
+               c.assigned_operator,
+               c.is_enabled,
+               CASE WHEN EXISTS (
+                 SELECT 1 FROM counter_sessions cs
+                 WHERE cs.counter_id = c.id
+                   AND cs.status = 'ACTIVE'
+                   AND cs.expires_at > ${nowIso}::timestamptz
+               ) THEN 'ACTIVE' ELSE 'INACTIVE' END AS live_status
+        FROM counters c
+        WHERE (${eventIdParam}::uuid IS NULL OR c.event_id = ${eventIdParam}::uuid)
+      ),
+      cnt AS (
+        SELECT count(*)::int AS total,
+               count(*) filter (where live_status = 'ACTIVE')::int AS active,
+               count(*) filter (where live_status = 'INACTIVE')::int AS inactive,
+               count(*) filter (where is_enabled)::int AS enabled,
+               count(*) filter (where not is_enabled)::int AS disabled
+        FROM counter_live
+      ),
+      counter_entries AS (
+        SELECT e.counter_id,
+               count(*)::int AS entries,
+               count(distinct e.attendee_id)::int AS unique_attendees,
+               max(e.scanned_at) AS last_entry_at
+        FROM entries e
+        WHERE (${eventIdParam}::uuid IS NULL OR e.event_id = ${eventIdParam}::uuid)
+        GROUP BY e.counter_id
+      ),
+      counter_rejected AS (
+        SELECT ca.counter_id,
+               count(*)::int AS rejected_attempts
+        FROM checkin_attempts ca
+        WHERE ca.status <> 'ACCEPTED'
+          AND (${eventIdParam}::uuid IS NULL OR ca.event_id = ${eventIdParam}::uuid)
+        GROUP BY ca.counter_id
+      ),
+      counter_wise AS (
+        SELECT coalesce(json_agg(row_to_json(cw) ORDER BY cw.counter_id ASC), '[]'::json) AS items
+        FROM (
+          SELECT cl.id,
+                 cl.counter_id,
+                 cl.assigned_operator AS operator,
+                 cl.is_enabled,
+                 cl.live_status,
+                 coalesce(ce.entries, 0)::int AS entries,
+                 coalesce(ce.unique_attendees, 0)::int AS unique_attendees,
+                 coalesce(cr.rejected_attempts, 0)::int AS rejected_attempts,
+                 ce.last_entry_at
+          FROM counter_live cl
+          LEFT JOIN counter_entries ce ON ce.counter_id = cl.id
+          LEFT JOIN counter_rejected cr ON cr.counter_id = cl.id
+        ) cw
+      ),
+      recent_entries AS (
+        SELECT coalesce(json_agg(row_to_json(re) ORDER BY re.scanned_at DESC), '[]'::json) AS items
+        FROM (
+          SELECT e.id, e.attendee_id, e.event_id, e.order_id_snapshot,
+                 e.attendee_name_snapshot, e.counter_identifier_snapshot,
+                 e.operator_name_snapshot, e.scanned_at
+          FROM entries e
+          WHERE (${eventIdParam}::uuid IS NULL OR e.event_id = ${eventIdParam}::uuid)
+          ORDER BY e.scanned_at DESC
+          LIMIT 20
+        ) re
+      ),
+      recent_invalid AS (
+        SELECT coalesce(json_agg(row_to_json(ri) ORDER BY ri.attempted_at DESC), '[]'::json) AS items
+        FROM (
+          SELECT ca.id, ca.status, ca.rejection_reason, ca.submitted_order_id,
+                 ca.submitted_scan_id, ca.attendee_id, ca.event_id,
+                 ca.event_status_at_attempt, ca.counter_identifier_snapshot,
+                 ca.operator_name_snapshot, ca.entry_id, ca.attempted_at
+          FROM checkin_attempts ca
+          WHERE ca.status = 'INVALID_CODE'
+            AND (${eventIdParam}::uuid IS NULL OR ca.event_id = ${eventIdParam}::uuid)
+          ORDER BY ca.attempted_at DESC
+          LIMIT 20
+        ) ri
+      )
+    SELECT
+      reg.n AS total_registered,
+      ent.total AS entries_total,
+      ent.unique_attendees AS entries_unique,
+      att.total AS attempts_total,
+      att.accepted AS attempts_accepted,
+      att.rejected AS attempts_rejected,
+      by_status.obj AS attempts_by_status,
+      cnt.total AS counters_total,
+      cnt.active AS counters_active,
+      cnt.inactive AS counters_inactive,
+      cnt.enabled AS counters_enabled,
+      cnt.disabled AS counters_disabled,
+      counter_wise.items AS counter_wise,
+      recent_entries.items AS recent_entries,
+      recent_invalid.items AS recent_invalid
+    FROM reg, ent, att, by_status, cnt, counter_wise, recent_entries, recent_invalid
+  `);
+
+  const row = res.rows[0];
+  const counterWise = (row.counter_wise ?? []).map((x) => ({
+    id: x.id,
+    counterId: x.counter_id,
+    operator: x.operator,
+    isEnabled: x.is_enabled,
+    liveStatus: x.live_status,
+    entries: x.entries,
+    uniqueAttendees: x.unique_attendees,
+    rejectedAttempts: x.rejected_attempts,
+    lastEntryAt: x.last_entry_at ? formatInTimeZone(new Date(x.last_entry_at), event.timezone) : null,
+  }));
+  const recentActivity = (row.recent_entries ?? []).map((e) => ({
+    id: e.id,
+    attendeeId: e.attendee_id,
+    eventId: e.event_id,
+    orderId: e.order_id_snapshot,
+    attendeeName: e.attendee_name_snapshot,
+    counterId: e.counter_identifier_snapshot,
+    operator: e.operator_name_snapshot,
+    scannedAt: formatInTimeZone(new Date(e.scanned_at), event.timezone),
+  }));
+  const recentInvalidAttempts = (row.recent_invalid ?? []).map((a) => ({
+    id: a.id,
+    status: a.status,
+    accepted: a.status === 'ACCEPTED',
+    rejectionReason: a.rejection_reason,
+    submittedOrderId: a.submitted_order_id,
+    submittedScanId: a.submitted_scan_id,
+    attendeeId: a.attendee_id,
+    eventId: a.event_id,
+    eventStatusAtAttempt: a.event_status_at_attempt,
+    counterId: a.counter_identifier_snapshot,
+    operator: a.operator_name_snapshot,
+    entryId: a.entry_id,
+    attemptedAt: formatInTimeZone(new Date(a.attempted_at), event.timezone),
+  }));
+
   return {
     event: toEventDto(event),
     filter: { eventId: filter.eventId ?? null },
-    attendees: { totalRegistered: reg.n },
-    entries: { total: ent.total, uniqueAttendees: ent.uniqueAttendees },
-    attempts: { total: att.total, accepted: att.accepted, rejected: att.rejected,
-      byStatus: Object.fromEntries(byStatus.map((s) => [s.status, s.n])) },
-    counters: cnt,
+    attendees: { totalRegistered: row.total_registered },
+    entries: { total: row.entries_total, uniqueAttendees: row.entries_unique },
+    attempts: {
+      total: row.attempts_total,
+      accepted: row.attempts_accepted,
+      rejected: row.attempts_rejected,
+      byStatus: row.attempts_by_status ?? {},
+    },
+    counters: {
+      total: row.counters_total,
+      active: row.counters_active,
+      inactive: row.counters_inactive,
+      enabled: row.counters_enabled,
+      disabled: row.counters_disabled,
+    },
     counterWise,
-    recentActivity: recentEntries.map((e) => entryDto(e, event.timezone)),
-    recentInvalidAttempts: recentInvalid.map((a) => attemptDto(a, event.timezone)),
+    recentActivity,
+    recentInvalidAttempts,
   };
 }
 
@@ -213,25 +428,70 @@ export const counterColumns: Column[] = [
   { header: 'Unique Attendees', key: 'uniqueAttendees' }, { header: 'Last Entry At', key: 'lastEntryAt', width: 26 },
 ];
 
-export async function counterReportRows(q: Pick<GroupQuery, 'eventId'> & { from?: string; to?: string }, _unused: object = {}) {
-  void _unused;
-  const r = await range(q);
-  const join = and(eq(entries.counterId, counters.id), ...entryConds({ eventId: q.eventId }, r));
-  const rows = await db.select({
-    c: counters, entries: sql<number>`count(${entries.id})::int`,
-    uniqueAttendees: sql<number>`count(distinct ${entries.attendeeId})::int`,
-    lastEntryAt: sql<Date | null>`max(${entries.scannedAt})`,
-  }).from(counters).leftJoin(entries, join)
-    .where(q.eventId ? eq(counters.eventId, q.eventId) : undefined)
-    .groupBy(counters.id).orderBy(asc(counters.counterId));
-  const rejected = await db.select({ counterId: checkinAttempts.counterId, n: count() }).from(checkinAttempts)
-    .where(and(ne(checkinAttempts.status, 'ACCEPTED'), ...attemptConds({ eventId: q.eventId }, r))).groupBy(checkinAttempts.counterId);
-  const rejMap = new Map(rejected.map((x) => [x.counterId, x.n]));
-  return rows.map((x) => ({
-    id: x.c.id, counterId: x.c.counterId, operator: x.c.assignedOperator,
-    isEnabled: x.c.isEnabled, liveStatus: x.c.liveStatus, entries: x.entries,
-    uniqueAttendees: x.uniqueAttendees, rejectedAttempts: rejMap.get(x.c.id) ?? 0,
-    lastEntryAt: x.lastEntryAt ? formatInTimeZone(new Date(x.lastEntryAt), r.tz) : null,
+export async function counterReportRows(
+  q: Pick<GroupQuery, 'eventId'> & { from?: string; to?: string },
+  preResolved?: { tz: string; from?: Date; to?: Date },
+) {
+  const r = preResolved ?? await range(q);
+  const eventIdParam = q.eventId ?? null;
+  const fromIso = r.from ? r.from.toISOString() : null;
+  const toIso = r.to ? r.to.toISOString() : null;
+  const nowIso = clock.now().toISOString();
+
+  const res = await db.execute<SummaryCounterWiseRow>(sql`
+    WITH
+      ce AS (
+        SELECT e.counter_id,
+               count(*)::int AS entries,
+               count(distinct e.attendee_id)::int AS unique_attendees,
+               max(e.scanned_at) AS last_entry_at
+        FROM entries e
+        WHERE (${eventIdParam}::uuid IS NULL OR e.event_id = ${eventIdParam}::uuid)
+          AND (${fromIso}::timestamptz IS NULL OR e.scanned_at >= ${fromIso}::timestamptz)
+          AND (${toIso}::timestamptz IS NULL OR e.scanned_at <= ${toIso}::timestamptz)
+        GROUP BY e.counter_id
+      ),
+      cr AS (
+        SELECT ca.counter_id,
+               count(*)::int AS rejected_attempts
+        FROM checkin_attempts ca
+        WHERE ca.status <> 'ACCEPTED'
+          AND (${eventIdParam}::uuid IS NULL OR ca.event_id = ${eventIdParam}::uuid)
+          AND (${fromIso}::timestamptz IS NULL OR ca.attempted_at >= ${fromIso}::timestamptz)
+          AND (${toIso}::timestamptz IS NULL OR ca.attempted_at <= ${toIso}::timestamptz)
+        GROUP BY ca.counter_id
+      )
+    SELECT c.id,
+           c.counter_id,
+           c.assigned_operator AS operator,
+           c.is_enabled,
+           CASE WHEN EXISTS (
+             SELECT 1 FROM counter_sessions cs
+             WHERE cs.counter_id = c.id
+               AND cs.status = 'ACTIVE'
+               AND cs.expires_at > ${nowIso}::timestamptz
+           ) THEN 'ACTIVE' ELSE 'INACTIVE' END AS live_status,
+           coalesce(ce.entries, 0)::int AS entries,
+           coalesce(ce.unique_attendees, 0)::int AS unique_attendees,
+           coalesce(cr.rejected_attempts, 0)::int AS rejected_attempts,
+           ce.last_entry_at
+    FROM counters c
+    LEFT JOIN ce ON ce.counter_id = c.id
+    LEFT JOIN cr ON cr.counter_id = c.id
+    WHERE (${eventIdParam}::uuid IS NULL OR c.event_id = ${eventIdParam}::uuid)
+    ORDER BY c.counter_id ASC
+  `);
+
+  return res.rows.map((x) => ({
+    id: x.id,
+    counterId: x.counter_id,
+    operator: x.operator,
+    isEnabled: x.is_enabled,
+    liveStatus: x.live_status,
+    entries: x.entries,
+    uniqueAttendees: x.unique_attendees,
+    rejectedAttempts: x.rejected_attempts,
+    lastEntryAt: x.last_entry_at ? formatInTimeZone(new Date(x.last_entry_at), r.tz) : null,
   }));
 }
 

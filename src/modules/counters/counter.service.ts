@@ -8,7 +8,7 @@ import { offsetOf, pageResult } from '../../utils/pagination';
 import { hashPassword } from '../../utils/passwords';
 import { attemptDto, entryDto } from '../audit/audit.dto';
 import { getEvent, getEventById } from '../events/event.service';
-import { endSessions, lockCounter, refreshLiveStatus, sweepExpiredSessions } from '../sessions/session.service';
+import { endSessions, lockCounter, refreshLiveStatus } from '../sessions/session.service';
 import { toCounterDto } from './counter.dto';
 
 function translateUnique(err: unknown): never {
@@ -20,6 +20,10 @@ function translateUnique(err: unknown): never {
   throw err;
 }
 
+const hasActiveSession = (now: Date) =>
+  sql<boolean>`EXISTS (SELECT 1 FROM counter_sessions s WHERE s.counter_id = ${counters.id} AND s.status = 'ACTIVE' AND s.expires_at > ${now})`;
+const effectiveLiveStatus = (now: Date) =>
+  sql<'ACTIVE' | 'INACTIVE'>`CASE WHEN ${hasActiveSession(now)} THEN 'ACTIVE' ELSE 'INACTIVE' END`;
 const activeSessionCount = (now: Date) =>
   sql<number>`(SELECT count(*)::int FROM counter_sessions s WHERE s.counter_id = ${counters.id} AND s.status = 'ACTIVE' AND s.expires_at > ${now})`;
 const lastLoginAt = sql<Date | null>`(SELECT max(s.login_at) FROM counter_sessions s WHERE s.counter_id = ${counters.id})`;
@@ -40,7 +44,6 @@ export async function listCounters(q: {
   page: number; pageSize: number; q?: string; isEnabled?: 'true' | 'false'; liveStatus?: 'ACTIVE' | 'INACTIVE';
   sortBy: 'counterId' | 'assignedOperator' | 'createdAt'; sortOrder: 'asc' | 'desc';
 }) {
-  await sweepExpiredSessions();
   const now = clock.now();
   const conds = [];
   if (q.q) {
@@ -48,23 +51,24 @@ export async function listCounters(q: {
     conds.push(or(ilike(counters.counterId, like), ilike(counters.loginId, like), ilike(counters.assignedOperator, like)));
   }
   if (q.isEnabled) conds.push(eq(counters.isEnabled, q.isEnabled === 'true'));
-  if (q.liveStatus) conds.push(eq(counters.liveStatus, q.liveStatus));
+  if (q.liveStatus === 'ACTIVE') conds.push(hasActiveSession(now));
+  if (q.liveStatus === 'INACTIVE') conds.push(sql`NOT ${hasActiveSession(now)}`);
   const where = conds.length ? and(...conds) : undefined;
   const col = { counterId: counters.counterId, assignedOperator: counters.assignedOperator, createdAt: counters.createdAt }[q.sortBy];
   const [rows, [{ total }], [stats]] = await Promise.all([
-    db.select({ c: counters, activeSessions: activeSessionCount(now), lastLoginAt })
+    db.select({ c: counters, activeSessions: activeSessionCount(now), lastLoginAt, liveStatus: effectiveLiveStatus(now) })
       .from(counters).where(where).orderBy(q.sortOrder === 'asc' ? asc(col) : desc(col))
       .limit(q.pageSize).offset(offsetOf(q.page, q.pageSize)),
     db.select({ total: count() }).from(counters).where(where),
     db.select({
-      active: sql<number>`count(*) filter (where ${counters.liveStatus} = 'ACTIVE')::int`,
-      inactive: sql<number>`count(*) filter (where ${counters.liveStatus} = 'INACTIVE')::int`,
+      active: sql<number>`count(*) filter (where ${hasActiveSession(now)})::int`,
+      inactive: sql<number>`count(*) filter (where not ${hasActiveSession(now)})::int`,
       enabled: sql<number>`count(*) filter (where ${counters.isEnabled})::int`,
       disabled: sql<number>`count(*) filter (where not ${counters.isEnabled})::int`,
     }).from(counters),
   ]);
   return {
-    ...pageResult(rows.map((r) => toCounterDto(r.c, { activeSessions: r.activeSessions, lastLoginAt: r.lastLoginAt })), total, q.page, q.pageSize),
+    ...pageResult(rows.map((r) => toCounterDto({ ...r.c, liveStatus: r.liveStatus }, { activeSessions: r.activeSessions, lastLoginAt: r.lastLoginAt })), total, q.page, q.pageSize),
     summary: stats,
   };
 }
@@ -76,7 +80,6 @@ export async function getCounterOr404(id: string): Promise<Counter> {
 }
 
 export async function getCounterDetails(id: string) {
-  await sweepExpiredSessions();
   const c = await getCounterOr404(id);
   const now = clock.now();
   const [[s], [last], [{ entryCount }]] = await Promise.all([
@@ -84,7 +87,7 @@ export async function getCounterDetails(id: string) {
     db.select().from(counterSessions).where(eq(counterSessions.counterId, id)).orderBy(desc(counterSessions.loginAt)).limit(1),
     db.select({ entryCount: count() }).from(entries).where(eq(entries.counterId, id)),
   ]);
-  return toCounterDto(c, {
+  return toCounterDto({ ...c, liveStatus: s.n > 0 ? 'ACTIVE' : 'INACTIVE' }, {
     activeSessions: s.n, totalEntries: entryCount,
     lastLoginAt: last?.loginAt ?? null, lastLogoutAt: last?.logoutAt ?? null, lastActivityAt: last?.lastActivityAt ?? null,
   });
